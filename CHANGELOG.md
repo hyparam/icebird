@@ -1,5 +1,8 @@
 # Icebird Changelog
 
+## [0.9.11]
+ - Update hyparquet to 1.34.0, hyparquet-writer to 0.18.2, and squirreling to 0.17.11
+
 ## [0.9.10]
  - Fix position deletes, deletion vectors, and manifest rewrites failing with `union branch not found` on day-partitioned tables
 
