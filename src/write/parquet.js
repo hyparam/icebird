@@ -6,7 +6,7 @@ import { decimalRequiredBytes, parseDecimalType } from './conversions.js'
 /**
  * @import {CompressionCodec, DecodedArray, SchemaElement} from 'hyparquet'
  * @import {ColumnSource, Writer} from 'hyparquet-writer'
- * @import {Field, IcebergType, Schema} from '../../src/types.js'
+ * @import {Field, IcebergType, ParquetOptions, Schema} from '../../src/types.js'
  */
 
 /**
@@ -19,9 +19,11 @@ import { decimalRequiredBytes, parseDecimalType } from './conversions.js'
  * @param {Schema} options.schema
  * @param {Record<string, any>[]} options.records
  * @param {CompressionCodec} [options.codec]
+ * @param {ParquetOptions} [options.parquetOptions]
  * @returns {void | Promise<void>} resolves when the writer's `finish()` lands
  */
-export function writeParquet({ writer, schema, records, codec }) {
+export function writeParquet({ writer, schema, records, codec, parquetOptions }) {
+  const { column, ...fileOptions } = parquetOptions ?? {}
   /** @type {ColumnSource[]} */
   const columnData = []
   /** @type {SchemaElement[]} */
@@ -33,6 +35,7 @@ export function writeParquet({ writer, schema, records, codec }) {
     const fieldElements = icebergTypeToParquetFields(name, field.type, field.required, field.id)
     if (!fieldElements.length) continue
     columnData.push({
+      ...column?.(field),
       name,
       data: extractColumn(records, field),
     })
@@ -41,11 +44,12 @@ export function writeParquet({ writer, schema, records, codec }) {
   }
 
   return parquetWrite({
+    codec,
+    ...fileOptions,
     writer,
     columnData,
     schema: [{ name: 'root', num_children: rootChildren }, ...parquetFields],
     kvMetadata: [{ key: 'iceberg.schema', value: JSON.stringify(schema) }],
-    codec,
   })
 }
 

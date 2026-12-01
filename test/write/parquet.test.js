@@ -43,6 +43,32 @@ describe('writeParquet', () => {
     ])
   })
 
+  it('passes file and per-column options through to the Parquet footer', async () => {
+    const writer = new ByteWriter()
+    await writeParquet({
+      writer,
+      schema,
+      records,
+      parquetOptions: {
+        createdBy: 'icebird-test',
+        rowGroupSize: 2,
+        // The pinned writer's types only accept a boolean for columnIndex.
+        column: field => field.id === 2 ? { offsetIndex: 'always', columnIndex: 'always' } : undefined,
+      },
+    })
+    const file = writer.getBuffer()
+    const footer = parquetMetadata(file)
+    expect(footer.created_by).toBe('icebird-test')
+    expect(footer.row_groups.map(group => group.num_rows)).toEqual([2n, 1n])
+    for (const { columns } of footer.row_groups) {
+      expect(columns[0].offset_index_offset).toBeUndefined()
+      expect(columns[1].offset_index_offset).toBeDefined()
+    }
+    expect(footer.schema[2].field_id).toBe(2)
+    expect(footer.key_value_metadata).toContainEqual({ key: 'iceberg.schema', value: JSON.stringify(schema) })
+    expect(await parquetReadObjects({ file, compressors })).toEqual(records)
+  })
+
   it('stamps iceberg field_id on top-level parquet columns', () => {
     const writer = new ByteWriter()
     writeParquet({ writer, schema, records })

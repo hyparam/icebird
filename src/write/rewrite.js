@@ -17,7 +17,7 @@ import { computeColumnStats } from './stats.js'
 import { checkWriteFormat, newSnapshotId, resolveParquetCodec } from './stage.js'
 
 /**
- * @import {Manifest, ManifestEntry, Resolver, Schema, Snapshot, StagedUpdate, TableMetadata} from '../../src/types.js'
+ * @import {Manifest, ManifestEntry, ParquetOptions, Resolver, Schema, Snapshot, StagedUpdate, TableMetadata} from '../../src/types.js'
  */
 
 /**
@@ -71,11 +71,12 @@ import { checkWriteFormat, newSnapshotId, resolveParquetCodec } from './stage.js
  * @param {string[]} [options.files] - `file_path`s of the live data files to rewrite, exactly as recorded in the current snapshot's manifests; every data file when omitted.
  * @param {number} [options.sortOrderId] - Sort order id to apply; defaults to the table default.
  * @param {number} [options.partitionSpecId] - Target partition spec id for the rewritten files; defaults to `default-spec-id`.
+ * @param {ParquetOptions} [options.parquetOptions]
  * @param {number} [options.targetFileRows] - Max rows per output file (split large partitions).
  * @returns {Promise<StagedUpdate>}
  */
 export async function icebergStageRewrite({
-  tableUrl, metadata, resolver, files, sortOrderId, partitionSpecId, targetFileRows,
+  tableUrl, metadata, resolver, files, sortOrderId, partitionSpecId, targetFileRows, parquetOptions,
 }) {
   if (!tableUrl) throw new Error('tableUrl is required')
   if (!resolver?.writer) throw new Error('resolver.writer is required')
@@ -242,7 +243,7 @@ export async function icebergStageRewrite({
       if (chunk.length === 0) continue
       const dataPath = `${tableUrl}/data/${uuid4()}.parquet`
       const dataWriter = writerFn(dataPath)
-      await writeParquet({ writer: dataWriter, schema: writeSchema, records: chunk, codec })
+      await writeParquet({ writer: dataWriter, schema: writeSchema, records: chunk, codec, parquetOptions })
       const stats = computeColumnStats(chunk, schema)
       writtenDataFiles.push({
         partition: group.partition,

@@ -17,7 +17,7 @@ import {
 
 /**
  * @import {CompressionCodec} from 'hyparquet'
- * @import {DataFile, Manifest, ManifestEntry, PartitionSpec, Resolver, Schema, Snapshot, StagedUpdate, TableMetadata} from '../../src/types.js'
+ * @import {DataFile, Manifest, ManifestEntry, ParquetOptions, PartitionSpec, Resolver, Schema, Snapshot, StagedUpdate, TableMetadata} from '../../src/types.js'
  */
 
 /**
@@ -48,9 +48,10 @@ import {
  * @param {TableMetadata} options.metadata
  * @param {{file_path: string, pos: bigint|number}[]} options.deletes
  * @param {Resolver} options.resolver - Resolver with a writer method.
+ * @param {ParquetOptions} [options.parquetOptions]
  * @returns {Promise<StagedUpdate>}
  */
-export async function icebergStagePositionDelete({ tableUrl, metadata, deletes, resolver }) {
+export async function icebergStagePositionDelete({ tableUrl, metadata, deletes, resolver, parquetOptions }) {
   if (!tableUrl) throw new Error('tableUrl is required')
   if (!resolver?.writer) throw new Error('resolver.writer is required')
   if (!Array.isArray(deletes) || !deletes.length) {
@@ -78,7 +79,7 @@ export async function icebergStagePositionDelete({ tableUrl, metadata, deletes, 
 
   const partitionMap = await findDataFilePartitions(metadata, resolver)
   const written = await writePositionDeletes({
-    tableUrl, metadata, schema, deletes, partitionMap, resolver, snapshotId, sequenceNumber, manifestUuid, codec,
+    tableUrl, metadata, schema, deletes, partitionMap, resolver, snapshotId, sequenceNumber, manifestUuid, codec, parquetOptions,
   })
   const { deleteFiles, newManifests, partitionKeys } = written
 
@@ -134,10 +135,11 @@ export async function icebergStagePositionDelete({ tableUrl, metadata, deletes, 
  * @param {bigint} options.sequenceNumber
  * @param {string} options.manifestUuid
  * @param {CompressionCodec} [options.codec]
+ * @param {ParquetOptions} [options.parquetOptions]
  * @returns {Promise<{deleteFiles: DataFile[], newManifests: Manifest[], partitionKeys: string[], writtenFiles: string[]}>}
  */
 export async function writePositionDeletes({
-  tableUrl, metadata, schema, deletes, partitionMap, resolver, snapshotId, sequenceNumber, manifestUuid, codec,
+  tableUrl, metadata, schema, deletes, partitionMap, resolver, snapshotId, sequenceNumber, manifestUuid, codec, parquetOptions,
 }) {
   const writerFn = /** @type {NonNullable<Resolver['writer']>} */ (resolver.writer)
   const formatVersion = /** @type {2|3} */ (metadata['format-version'])
@@ -163,7 +165,7 @@ export async function writePositionDeletes({
     const referencedDataFile = uniqueTargets.size === 1 ? group.deletes[0].file_path : undefined
     const deletePath = `${tableUrl}/data/${uuid4()}-deletes.parquet`
     const deleteWriter = writerFn(deletePath)
-    const stats = await writePositionDeleteFile({ writer: deleteWriter, deletes: group.deletes, codec })
+    const stats = await writePositionDeleteFile({ writer: deleteWriter, deletes: group.deletes, codec, parquetOptions })
     /** @type {DataFile} */
     const deleteFile = {
       content: 1,

@@ -256,6 +256,20 @@ await icebergUpdateSchema({
 })
 ```
 
+Pass `parquetOptions` to append, upsert, rewrite, or delete to configure the Parquet files that operation writes. Transaction append and delete accept the same option. File options go to Hyparquet Writer. The optional `column` callback receives the Iceberg field and returns writer options for that column. Upserts apply the options to both data and Parquet position-delete files. Iceberg v3 deletion vectors use Puffin and have no Parquet options.
+
+```javascript
+await icebergAppend({
+  catalog, tableUrl, records,
+  parquetOptions: {
+    pageSize: 256 * 1024,
+    column: field => field.name === 'id' ? { offsetIndex: 'always' } : undefined,
+  },
+})
+```
+
+Icebird supplies the output writer, schema, column data, and `iceberg.schema` footer metadata. The installed Hyparquet Writer controls which options and values work.
+
 If the table is created with a `sortOrder`, `icebergAppend` orders the rows in each written file by that order (tightening per-file column bounds for scan pruning). `icebergRewrite` compacts the current snapshot — reading every live row (deletes applied), sorting globally, and rewriting into consolidated, non-overlapping files via a `replace` snapshot (v2 tables):
 
 ```javascript

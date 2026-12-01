@@ -11,7 +11,7 @@ import { prepareRewriteManifests, stageSnapshotForRewriteManifests } from './rew
 import { icebergStageUpsert } from './upsert.js'
 
 /**
- * @import {Catalog, IcebergTransaction, Lister, PartitionSpec, Resolver, Schema, Snapshot, SortOrder, StagedCommit, StagedUpdate, TableMetadata, TableRequirement, TableUpdate} from '../../src/types.js'
+ * @import {Catalog, IcebergTransaction, Lister, ParquetOptions, PartitionSpec, Resolver, Schema, Snapshot, SortOrder, StagedCommit, StagedUpdate, TableMetadata, TableRequirement, TableUpdate} from '../../src/types.js'
  */
 
 const DEFAULT_RETRY = Object.freeze({
@@ -34,9 +34,10 @@ const DEFAULT_RETRY = Object.freeze({
  * @param {Resolver} [options.resolver]
  * @param {Record<string, any>[]} options.records
  * @param {number} [options.sortOrderId] - Sort order id to apply; defaults to the table default.
+ * @param {ParquetOptions} [options.parquetOptions]
  * @returns {Promise<TableMetadata>}
  */
-export async function icebergAppend({ catalog, namespace, table, tableUrl, resolver, records, sortOrderId }) {
+export async function icebergAppend({ catalog, namespace, table, tableUrl, resolver, records, sortOrderId, parquetOptions }) {
   const ctx = await loadTable({ catalog, namespace, table, tableUrl, resolver })
   // Spec v3 §"Manifest Inheritance": data and manifest files do NOT need to
   // be rewritten on optimistic-commit retry. Prepare them once outside the
@@ -49,6 +50,7 @@ export async function icebergAppend({ catalog, namespace, table, tableUrl, resol
     records,
     resolver: requireResolver(ctx.resolver, 'icebergAppend'),
     sortOrderId,
+    parquetOptions,
   })
   return await commitWithRetry({
     catalog, target: { namespace, table }, ctx,
@@ -84,10 +86,11 @@ export async function icebergAppend({ catalog, namespace, table, tableUrl, resol
  * @param {string[]} [options.files] - `file_path`s of the live data files to rewrite, exactly as recorded in the current snapshot's manifests; every data file when omitted.
  * @param {number} [options.sortOrderId] - Sort order id to apply; defaults to the table default.
  * @param {number} [options.partitionSpecId] - Target partition spec id; defaults to `default-spec-id`.
+ * @param {ParquetOptions} [options.parquetOptions]
  * @param {number} [options.targetFileRows] - Max rows per output file.
  * @returns {Promise<TableMetadata>}
  */
-export async function icebergRewrite({ catalog, namespace, table, tableUrl, resolver, files, sortOrderId, partitionSpecId, targetFileRows }) {
+export async function icebergRewrite({ catalog, namespace, table, tableUrl, resolver, files, sortOrderId, partitionSpecId, targetFileRows, parquetOptions }) {
   const ctx = await loadTable({ catalog, namespace, table, tableUrl, resolver })
   const staged = await icebergStageRewrite({
     tableUrl: ctx.tableUrl,
@@ -97,6 +100,7 @@ export async function icebergRewrite({ catalog, namespace, table, tableUrl, reso
     sortOrderId,
     partitionSpecId,
     targetFileRows,
+    parquetOptions,
   })
   // Single commit attempt: see the doc comment on why a rewrite must not retry.
   return await commitStaged(catalog, { namespace, table }, ctx, staged)
@@ -182,10 +186,11 @@ class NothingToRewriteError extends Error {}
  * @param {string} [options.tableUrl] - File catalog only.
  * @param {Resolver} [options.resolver]
  * @param {Record<string, any>[]} options.records
+ * @param {ParquetOptions} [options.parquetOptions]
  * @param {string[]} [options.joinCols] - Defaults to the schema's identifier fields.
  * @returns {Promise<TableMetadata>}
  */
-export async function icebergUpsert({ catalog, namespace, table, tableUrl, resolver, records, joinCols }) {
+export async function icebergUpsert({ catalog, namespace, table, tableUrl, resolver, records, joinCols, parquetOptions }) {
   const ctx = await loadTable({ catalog, namespace, table, tableUrl, resolver })
   const staged = await icebergStageUpsert({
     tableUrl: ctx.tableUrl,
@@ -193,6 +198,7 @@ export async function icebergUpsert({ catalog, namespace, table, tableUrl, resol
     records,
     joinCols,
     resolver: requireResolver(ctx.resolver, 'icebergUpsert'),
+    parquetOptions,
   })
   // Single commit attempt: see the doc comment on why an upsert must not retry.
   return await commitStaged(catalog, { namespace, table }, ctx, staged)
@@ -212,9 +218,10 @@ export async function icebergUpsert({ catalog, namespace, table, tableUrl, resol
  * @param {Resolver} [options.resolver]
  * @param {{file_path: string, pos: bigint|number}[]} options.deletes
  * @param {'puffin'|'parquet'} [options.mode]
+ * @param {ParquetOptions} [options.parquetOptions]
  * @returns {Promise<TableMetadata>}
  */
-export async function icebergDelete({ catalog, namespace, table, tableUrl, resolver, deletes, mode }) {
+export async function icebergDelete({ catalog, namespace, table, tableUrl, resolver, deletes, mode, parquetOptions }) {
   const ctx = await loadTable({ catalog, namespace, table, tableUrl, resolver })
   return await commitWithRetry({
     catalog, target: { namespace, table }, ctx,
@@ -236,6 +243,7 @@ export async function icebergDelete({ catalog, namespace, table, tableUrl, resol
           metadata: workingCtx.metadata,
           deletes,
           resolver: writer,
+          parquetOptions,
         })
       }
       throw new Error(`unknown delete mode: ${effective}`)
@@ -401,7 +409,7 @@ export async function icebergTransaction({ catalog, namespace, table, tableUrl, 
 
   /** @type {IcebergTransaction} */
   const tx = {
-    async append({ records, sortOrderId }) {
+    async append({ records, sortOrderId, parquetOptions }) {
       const writer = requireResolver(ctx.resolver, 'icebergTransaction.append')
       const staged = await icebergStageAppend({
         tableUrl: ctx.tableUrl,
@@ -409,10 +417,11 @@ export async function icebergTransaction({ catalog, namespace, table, tableUrl, 
         records,
         resolver: writer,
         sortOrderId,
+        parquetOptions,
       })
       mergeStaged(staged)
     },
-    async delete({ deletes, mode }) {
+    async delete({ deletes, mode, parquetOptions }) {
       const writer = requireResolver(ctx.resolver, 'icebergTransaction.delete')
       const formatVersion = workingMetadata['format-version']
       const effective = mode ?? (formatVersion === 3 ? 'puffin' : 'parquet')
@@ -430,6 +439,7 @@ export async function icebergTransaction({ catalog, namespace, table, tableUrl, 
           metadata: workingMetadata,
           deletes,
           resolver: writer,
+          parquetOptions,
         })
       } else {
         throw new Error(`unknown delete mode: ${effective}`)
