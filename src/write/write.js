@@ -218,7 +218,7 @@ export async function icebergUpsert({ catalog, namespace, table, tableUrl, resol
  * @param {Resolver} [options.resolver]
  * @param {{file_path: string, pos: bigint|number}[]} options.deletes
  * @param {'puffin'|'parquet'} [options.mode]
- * @param {ParquetOptions} [options.parquetOptions]
+ * @param {ParquetOptions} [options.parquetOptions] - file-level writer options for parquet mode; `column` is ignored
  * @returns {Promise<TableMetadata>}
  */
 export async function icebergDelete({ catalog, namespace, table, tableUrl, resolver, deletes, mode, parquetOptions }) {

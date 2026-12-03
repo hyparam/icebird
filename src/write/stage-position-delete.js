@@ -12,11 +12,10 @@ import {
 import {
   checkWriteFormat,
   newSnapshotId,
-  resolveParquetCodec,
+  resolveParquetOptions,
 } from './stage.js'
 
 /**
- * @import {CompressionCodec} from 'hyparquet'
  * @import {DataFile, Manifest, ManifestEntry, ParquetOptions, PartitionSpec, Resolver, Schema, Snapshot, StagedUpdate, TableMetadata} from '../../src/types.js'
  */
 
@@ -48,7 +47,7 @@ import {
  * @param {TableMetadata} options.metadata
  * @param {{file_path: string, pos: bigint|number}[]} options.deletes
  * @param {Resolver} options.resolver - Resolver with a writer method.
- * @param {ParquetOptions} [options.parquetOptions]
+ * @param {ParquetOptions} [options.parquetOptions] - file-level writer options; `column` is ignored
  * @returns {Promise<StagedUpdate>}
  */
 export async function icebergStagePositionDelete({ tableUrl, metadata, deletes, resolver, parquetOptions }) {
@@ -75,11 +74,10 @@ export async function icebergStagePositionDelete({ tableUrl, metadata, deletes, 
   const manifestUuid = uuid4()
   const timestampMs = Date.now()
   checkWriteFormat(metadata.properties?.['write.format.default'])
-  const codec = resolveParquetCodec(metadata.properties?.['write.parquet.compression-codec'])
 
   const partitionMap = await findDataFilePartitions(metadata, resolver)
   const written = await writePositionDeletes({
-    tableUrl, metadata, schema, deletes, partitionMap, resolver, snapshotId, sequenceNumber, manifestUuid, codec, parquetOptions,
+    tableUrl, metadata, schema, deletes, partitionMap, resolver, snapshotId, sequenceNumber, manifestUuid, parquetOptions,
   })
   const { deleteFiles, newManifests, partitionKeys } = written
 
@@ -134,13 +132,13 @@ export async function icebergStagePositionDelete({ tableUrl, metadata, deletes, 
  * @param {bigint} options.snapshotId
  * @param {bigint} options.sequenceNumber
  * @param {string} options.manifestUuid
- * @param {CompressionCodec} [options.codec]
- * @param {ParquetOptions} [options.parquetOptions]
+ * @param {ParquetOptions} [options.parquetOptions] - file-level writer options; `column` is ignored
  * @returns {Promise<{deleteFiles: DataFile[], newManifests: Manifest[], partitionKeys: string[], writtenFiles: string[]}>}
  */
 export async function writePositionDeletes({
-  tableUrl, metadata, schema, deletes, partitionMap, resolver, snapshotId, sequenceNumber, manifestUuid, codec, parquetOptions,
+  tableUrl, metadata, schema, deletes, partitionMap, resolver, snapshotId, sequenceNumber, manifestUuid, parquetOptions,
 }) {
+  const writeOptions = resolveParquetOptions(metadata, parquetOptions)
   const writerFn = /** @type {NonNullable<Resolver['writer']>} */ (resolver.writer)
   const formatVersion = /** @type {2|3} */ (metadata['format-version'])
   // 1. Group deletes by the target file's historical (spec-id, partition).
@@ -165,7 +163,7 @@ export async function writePositionDeletes({
     const referencedDataFile = uniqueTargets.size === 1 ? group.deletes[0].file_path : undefined
     const deletePath = `${tableUrl}/data/${uuid4()}-deletes.parquet`
     const deleteWriter = writerFn(deletePath)
-    const stats = await writePositionDeleteFile({ writer: deleteWriter, deletes: group.deletes, codec, parquetOptions })
+    const stats = await writePositionDeleteFile({ writer: deleteWriter, deletes: group.deletes, parquetOptions: writeOptions })
     /** @type {DataFile} */
     const deleteFile = {
       content: 1,

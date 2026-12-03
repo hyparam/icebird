@@ -3,6 +3,7 @@ import { ByteWriter } from 'hyparquet-writer'
 import { parquetMetadata, parquetReadObjects } from 'hyparquet'
 import { compressors } from 'hyparquet-compressors'
 import { writeParquet } from '../../src/write/parquet.js'
+import { resolveParquetOptions } from '../../src/write/stage.js'
 
 /**
  * @import {Schema} from '../../src/types.js'
@@ -67,6 +68,18 @@ describe('writeParquet', () => {
     expect(footer.schema[2].field_id).toBe(2)
     expect(footer.key_value_metadata).toContainEqual({ key: 'iceberg.schema', value: JSON.stringify(schema) })
     expect(await parquetReadObjects({ file, compressors })).toEqual(records)
+  })
+
+  it('resolves codec from parquetOptions, then the table property', () => {
+    const metadata = /** @type {any} */ ({ properties: { 'write.parquet.compression-codec': 'uncompressed' } })
+    expect(resolveParquetOptions(metadata).codec).toBe('UNCOMPRESSED')
+    expect(resolveParquetOptions(metadata, { codec: undefined, pageSize: 1 })).toEqual({ codec: 'UNCOMPRESSED', pageSize: 1 })
+    expect(resolveParquetOptions(metadata, { codec: 'SNAPPY' }).codec).toBe('SNAPPY')
+
+    const writer = new ByteWriter()
+    writeParquet({ writer, schema, records, parquetOptions: resolveParquetOptions(metadata) })
+    const footer = parquetMetadata(writer.getBuffer())
+    expect(footer.row_groups[0].columns[0].meta_data?.codec).toBe('UNCOMPRESSED')
   })
 
   it('stamps iceberg field_id on top-level parquet columns', () => {

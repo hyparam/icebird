@@ -7,7 +7,7 @@ import { readDataFile } from '../read.js'
 import { uuid4 } from '../utils.js'
 import { normalizeDayPartition } from './partition.js'
 import { buildSnapshotUpdate, currentSnapshot } from './snapshot.js'
-import { prepareAppend, preparedManifest, resolveParquetCodec } from './stage.js'
+import { prepareAppend, preparedManifest } from './stage.js'
 import { partitionTupleKey, writePositionDeletes } from './stage-position-delete.js'
 
 /**
@@ -78,9 +78,7 @@ export async function icebergStageUpsert({ tableUrl, metadata, records, joinCols
     }))
     const written = await writePositionDeletes({
       tableUrl, metadata, schema, deletes, partitionMap, resolver,
-      snapshotId: prepared.snapshotId, sequenceNumber, manifestUuid: uuid4(),
-      parquetOptions,
-      codec: resolveParquetCodec(metadata.properties?.['write.parquet.compression-codec']),
+      snapshotId: prepared.snapshotId, sequenceNumber, manifestUuid: uuid4(), parquetOptions,
     })
     deleteFiles = written.deleteFiles
     for (const key of written.partitionKeys) partitionKeys.add(key)

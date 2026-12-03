@@ -4,7 +4,7 @@ import { sanitize } from '../utils.js'
 import { decimalRequiredBytes, parseDecimalType } from './conversions.js'
 
 /**
- * @import {CompressionCodec, DecodedArray, SchemaElement} from 'hyparquet'
+ * @import {DecodedArray, SchemaElement} from 'hyparquet'
  * @import {ColumnSource, Writer} from 'hyparquet-writer'
  * @import {Field, IcebergType, ParquetOptions, Schema} from '../../src/types.js'
  */
@@ -18,11 +18,10 @@ import { decimalRequiredBytes, parseDecimalType } from './conversions.js'
  * @param {Writer} options.writer
  * @param {Schema} options.schema
  * @param {Record<string, any>[]} options.records
- * @param {CompressionCodec} [options.codec]
- * @param {ParquetOptions} [options.parquetOptions]
+ * @param {ParquetOptions} [options.parquetOptions] - writer options, including the resolved `codec`
  * @returns {void | Promise<void>} resolves when the writer's `finish()` lands
  */
-export function writeParquet({ writer, schema, records, codec, parquetOptions }) {
+export function writeParquet({ writer, schema, records, parquetOptions }) {
   const { column, ...fileOptions } = parquetOptions ?? {}
   /** @type {ColumnSource[]} */
   const columnData = []
@@ -44,7 +43,6 @@ export function writeParquet({ writer, schema, records, codec, parquetOptions })
   }
 
   return parquetWrite({
-    codec,
     ...fileOptions,
     writer,
     columnData,

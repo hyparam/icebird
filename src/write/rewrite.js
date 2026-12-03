@@ -14,7 +14,7 @@ import {
   loadPriorManifests,
 } from './snapshot.js'
 import { computeColumnStats } from './stats.js'
-import { checkWriteFormat, newSnapshotId, resolveParquetCodec } from './stage.js'
+import { checkWriteFormat, newSnapshotId, resolveParquetOptions } from './stage.js'
 
 /**
  * @import {Manifest, ManifestEntry, ParquetOptions, Resolver, Schema, Snapshot, StagedUpdate, TableMetadata} from '../../src/types.js'
@@ -115,7 +115,7 @@ export async function icebergStageRewrite({
   const appliedSortOrderId = comparator ? orderId : 0
 
   checkWriteFormat(metadata.properties?.['write.format.default'])
-  const codec = resolveParquetCodec(metadata.properties?.['write.parquet.compression-codec'])
+  const writeOptions = resolveParquetOptions(metadata, parquetOptions)
 
   // Manifest records (for the list rewrite) and their decoded entries (for
   // victim/survivor partitioning), zipped by path. `icebergManifests` also
@@ -243,7 +243,7 @@ export async function icebergStageRewrite({
       if (chunk.length === 0) continue
       const dataPath = `${tableUrl}/data/${uuid4()}.parquet`
       const dataWriter = writerFn(dataPath)
-      await writeParquet({ writer: dataWriter, schema: writeSchema, records: chunk, codec, parquetOptions })
+      await writeParquet({ writer: dataWriter, schema: writeSchema, records: chunk, parquetOptions: writeOptions })
       const stats = computeColumnStats(chunk, schema)
       writtenDataFiles.push({
         partition: group.partition,
