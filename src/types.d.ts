@@ -20,6 +20,13 @@ export interface Resolver {
 }
 export type Lister = (path: string) => Promise<string[]>
 
+// Accept options from other writer versions, including values declared in interfaces.
+type ParquetOverrides<Reserved extends string> = Record<string, any> & Partial<Record<Reserved, never>>
+
+export interface ParquetOptions extends ParquetOverrides<'writer' | 'schema' | 'columnData' | 'kvMetadata'> {
+  column?: (field: Readonly<Field>) => ParquetOverrides<'name' | 'data' | 'type' | 'nullable'> | undefined
+}
+
 /** Catalogs */
 export interface RestCatalogContext {
   type: 'rest'
@@ -308,10 +315,11 @@ export type TableUpdate =
  * accumulated updates ship in one commit when the callback resolves.
  */
 export interface IcebergTransaction {
-  append(options: { records: Record<string, any>[], sortOrderId?: number }): Promise<void>
+  append(options: { records: Record<string, any>[], sortOrderId?: number, parquetOptions?: ParquetOptions }): Promise<void>
   delete(options: {
     deletes: { file_path: string, pos: bigint | number }[]
     mode?: 'puffin' | 'parquet'
+    parquetOptions?: ParquetOptions
   }): Promise<void>
   setRef(options: {
     ref: string

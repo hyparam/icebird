@@ -4,7 +4,7 @@ import { computeColumnStats } from './stats.js'
 /**
  * @import {CompressionCodec} from 'hyparquet'
  * @import {Writer} from 'hyparquet-writer'
- * @import {Schema} from '../../src/types.js'
+ * @import {ParquetOptions, Schema} from '../../src/types.js'
  */
 
 // Iceberg-reserved field ids for v2 position-delete parquet files
@@ -32,6 +32,7 @@ const POSITION_DELETE_SCHEMA = {
  * @param {Writer} options.writer
  * @param {{file_path: string, pos: bigint|number}[]} options.deletes
  * @param {CompressionCodec} [options.codec]
+ * @param {ParquetOptions} [options.parquetOptions]
  * @returns {Promise<{
  *   record_count: bigint,
  *   value_counts: Record<number, bigint>,
@@ -40,7 +41,7 @@ const POSITION_DELETE_SCHEMA = {
  *   upper_bounds: Record<number, Uint8Array>,
  * }>}
  */
-export async function writePositionDeleteFile({ writer, deletes, codec }) {
+export async function writePositionDeleteFile({ writer, deletes, codec, parquetOptions }) {
   if (!deletes?.length) {
     throw new Error('writePositionDeleteFile requires at least one delete')
   }
@@ -63,7 +64,7 @@ export async function writePositionDeleteFile({ writer, deletes, codec }) {
     return 0
   })
 
-  await writeParquet({ writer, schema: POSITION_DELETE_SCHEMA, records, codec })
+  await writeParquet({ writer, schema: POSITION_DELETE_SCHEMA, records, codec, parquetOptions })
 
   const { value_counts, null_value_counts, lower_bounds, upper_bounds } =
     computeColumnStats(records, POSITION_DELETE_SCHEMA)

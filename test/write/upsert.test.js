@@ -1,3 +1,4 @@
+import { parquetMetadata } from 'hyparquet'
 import { describe, expect, it, vi } from 'vitest'
 import { fileCatalog } from '../../src/catalog/file.js'
 import { icebergManifests } from '../../src/manifest.js'
@@ -94,6 +95,37 @@ describe('icebergUpsert', () => {
       { id: 3n, name: 'C' },
       { id: 4n, name: 'd' },
     ])
+  })
+
+  it('applies Parquet options to new data and position-delete files', async () => {
+    const tableUrl = 'http://test/upsert-parquet-options'
+    const { files, resolver } = memResolver()
+    const catalog = fileCatalog({ resolver })
+    await icebergCreateTable({ catalog, tableUrl, schema })
+    await icebergAppend({ catalog, tableUrl, records: [{ id: 1n, name: 'old' }] })
+    const existingFiles = new Set(files.keys())
+
+    const records = [{ id: 1n, name: 'new' }, { id: 2n, name: 'another' }]
+    const metadata = await icebergUpsert({
+      catalog, tableUrl, records,
+      parquetOptions: {
+        createdBy: 'icebird-upsert-test',
+        column: () => ({ offsetIndex: 'always' }),
+      },
+    })
+
+    const parquetFiles = [...files.keys()].filter(path => path.endsWith('.parquet') && !existingFiles.has(path))
+    expect(parquetFiles).toHaveLength(2)
+    expect(parquetFiles.filter(path => path.endsWith('-deletes.parquet'))).toHaveLength(1)
+    for (const path of parquetFiles) {
+      const buffer = await resolver.reader(path)
+      const footer = parquetMetadata(await buffer.slice(0, buffer.byteLength))
+      expect(footer.created_by).toBe('icebird-upsert-test')
+      for (const column of footer.row_groups[0].columns) {
+        expect(column.offset_index_length).toBeGreaterThan(0)
+      }
+    }
+    expect(byId(await icebergRead({ tableUrl, metadata, resolver }))).toEqual(records)
   })
 
   it('matches composite keys by field id across partitions', async () => {

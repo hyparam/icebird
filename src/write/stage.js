@@ -15,7 +15,7 @@ import { computeColumnStats } from './stats.js'
 
 /**
  * @import {CompressionCodec} from 'hyparquet'
- * @import {FieldSummary, Manifest, PreparedAppend, Resolver, Schema, Snapshot, StagedCommit, StagedUpdate, TableMetadata, TableRequirement, TableUpdate} from '../../src/types.js'
+ * @import {FieldSummary, Manifest, ParquetOptions, PreparedAppend, Resolver, Schema, Snapshot, StagedCommit, StagedUpdate, TableMetadata, TableRequirement, TableUpdate} from '../../src/types.js'
  */
 
 /**
@@ -50,11 +50,12 @@ import { computeColumnStats } from './stats.js'
  *   per attempt in `stageSnapshotForAppend`.
  * @param {Record<string, any>[]} options.records - Rows to append.
  * @param {Resolver} options.resolver - Resolver with a writer method.
+ * @param {ParquetOptions} [options.parquetOptions]
  * @param {number} [options.sortOrderId] - Sort order id to apply; defaults to
  *   the table's `default-sort-order-id`.
  * @returns {Promise<PreparedAppend>}
  */
-export async function prepareAppend({ tableUrl, metadata, records, resolver, sortOrderId }) {
+export async function prepareAppend({ tableUrl, metadata, records, resolver, sortOrderId, parquetOptions }) {
   if (!tableUrl) throw new Error('tableUrl is required')
   if (!resolver?.writer) throw new Error('resolver.writer is required')
   const writerFn = resolver.writer
@@ -97,7 +98,7 @@ export async function prepareAppend({ tableUrl, metadata, records, resolver, sor
     const sortedRecords = comparator ? [...group.records].sort(comparator) : group.records
     const dataPath = `${tableUrl}/data/${uuid4()}.parquet`
     const dataWriter = writerFn(dataPath)
-    await writeParquet({ writer: dataWriter, schema, records: sortedRecords, codec })
+    await writeParquet({ writer: dataWriter, schema, records: sortedRecords, codec, parquetOptions })
     const stats = computeColumnStats(sortedRecords, schema)
     return {
       partition: group.partition,
@@ -256,11 +257,12 @@ export function preparedManifest(prepared, sequenceNumber) {
  * @param {TableMetadata} options.metadata
  * @param {Record<string, any>[]} options.records
  * @param {Resolver} options.resolver
+ * @param {ParquetOptions} [options.parquetOptions]
  * @param {number} [options.sortOrderId] - Sort order id to apply; defaults to the table default.
  * @returns {Promise<StagedUpdate>}
  */
-export async function icebergStageAppend({ tableUrl, metadata, records, resolver, sortOrderId }) {
-  const prepared = await prepareAppend({ tableUrl, metadata, records, resolver, sortOrderId })
+export async function icebergStageAppend({ tableUrl, metadata, records, resolver, sortOrderId, parquetOptions }) {
+  const prepared = await prepareAppend({ tableUrl, metadata, records, resolver, sortOrderId, parquetOptions })
   const staged = await stageSnapshotForAppend({ tableUrl, metadata, prepared, resolver })
   // Surface the prepare-phase writes alongside the manifest list so callers
   // can clean up everything on commit failure.

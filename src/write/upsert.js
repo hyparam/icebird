@@ -11,7 +11,7 @@ import { prepareAppend, preparedManifest, resolveParquetCodec } from './stage.js
 import { partitionTupleKey, writePositionDeletes } from './stage-position-delete.js'
 
 /**
- * @import {DataFile, Field, ManifestEntry, Resolver, Schema, Snapshot, StagedUpdate, TableMetadata} from '../../src/types.js'
+ * @import {DataFile, Field, ManifestEntry, ParquetOptions, Resolver, Schema, Snapshot, StagedUpdate, TableMetadata} from '../../src/types.js'
  */
 
 /**
@@ -31,11 +31,12 @@ import { partitionTupleKey, writePositionDeletes } from './stage-position-delete
  * @param {string} options.tableUrl
  * @param {TableMetadata} options.metadata
  * @param {Record<string, any>[]} options.records
+ * @param {ParquetOptions} [options.parquetOptions]
  * @param {string[]} [options.joinCols] - Defaults to the schema's identifier fields.
  * @param {Resolver} options.resolver - Resolver with a writer method.
  * @returns {Promise<StagedUpdate>}
  */
-export async function icebergStageUpsert({ tableUrl, metadata, records, joinCols, resolver }) {
+export async function icebergStageUpsert({ tableUrl, metadata, records, joinCols, resolver, parquetOptions }) {
   if (metadata['format-version'] !== 2) {
     throw new Error(`upsert supports format-version 2 only, got ${metadata['format-version']}`)
   }
@@ -59,7 +60,7 @@ export async function icebergStageUpsert({ tableUrl, metadata, records, joinCols
 
   const { deletes, candidates } = await findMatchingRows({ metadata, resolver, schema, keyFields, records, keys })
   // Write the data first: a record the writer rejects leaves no delete files.
-  const prepared = await prepareAppend({ tableUrl, metadata, records, resolver })
+  const prepared = await prepareAppend({ tableUrl, metadata, records, resolver, parquetOptions })
   const sequenceNumber = BigInt(metadata['last-sequence-number'] ?? 0) + 1n
   const newManifests = [preparedManifest(prepared, sequenceNumber)]
   const writtenFiles = [...prepared.writtenFiles]
@@ -78,6 +79,7 @@ export async function icebergStageUpsert({ tableUrl, metadata, records, joinCols
     const written = await writePositionDeletes({
       tableUrl, metadata, schema, deletes, partitionMap, resolver,
       snapshotId: prepared.snapshotId, sequenceNumber, manifestUuid: uuid4(),
+      parquetOptions,
       codec: resolveParquetCodec(metadata.properties?.['write.parquet.compression-codec']),
     })
     deleteFiles = written.deleteFiles
