@@ -77,7 +77,7 @@ export async function prepareAppend({ tableUrl, metadata, records, resolver, sor
   const snapshotId = newSnapshotId(metadata)
   const manifestUuid = uuid4()
   checkWriteFormat(metadata.properties?.['write.format.default'])
-  const codec = resolveParquetCodec(metadata.properties?.['write.parquet.compression-codec'])
+  const writeOptions = resolveParquetOptions(metadata, parquetOptions)
 
   // Resolve the sort order to apply (table default unless overridden). An
   // empty order yields no comparator and leaves records in input order.
@@ -98,7 +98,7 @@ export async function prepareAppend({ tableUrl, metadata, records, resolver, sor
     const sortedRecords = comparator ? [...group.records].sort(comparator) : group.records
     const dataPath = `${tableUrl}/data/${uuid4()}.parquet`
     const dataWriter = writerFn(dataPath)
-    await writeParquet({ writer: dataWriter, schema, records: sortedRecords, codec, parquetOptions })
+    await writeParquet({ writer: dataWriter, schema, records: sortedRecords, parquetOptions: writeOptions })
     const stats = computeColumnStats(sortedRecords, schema)
     return {
       partition: group.partition,
@@ -458,6 +458,21 @@ export function checkWriteFormat(value) {
   if (value.toLowerCase() !== 'parquet') {
     throw new Error(`unsupported write.format.default: ${value}`)
   }
+}
+
+/**
+ * Resolve the Parquet writer options for a table: the caller's options with
+ * `codec` filled in from `write.parquet.compression-codec` when the caller
+ * did not choose one.
+ *
+ * @param {TableMetadata} metadata
+ * @param {ParquetOptions} [parquetOptions]
+ * @returns {ParquetOptions}
+ */
+export function resolveParquetOptions(metadata, parquetOptions) {
+  const codec = parquetOptions?.codec ??
+    resolveParquetCodec(metadata.properties?.['write.parquet.compression-codec'])
+  return { ...parquetOptions, codec }
 }
 
 /**

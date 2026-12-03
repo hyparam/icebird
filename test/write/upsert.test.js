@@ -97,7 +97,7 @@ describe('icebergUpsert', () => {
     ])
   })
 
-  it('applies Parquet options to new data and position-delete files', async () => {
+  it('applies file options to data and position-delete files, column options to data only', async () => {
     const tableUrl = 'http://test/upsert-parquet-options'
     const { files, resolver } = memResolver()
     const catalog = fileCatalog({ resolver })
@@ -106,11 +106,14 @@ describe('icebergUpsert', () => {
     const existingFiles = new Set(files.keys())
 
     const records = [{ id: 1n, name: 'new' }, { id: 2n, name: 'another' }]
+    /** @type {Record<number, {offsetIndex: string}>} */
+    const columnOffsetIndex = Object.fromEntries(schema.fields.map(f => [f.id, { offsetIndex: 'always' }]))
     const metadata = await icebergUpsert({
       catalog, tableUrl, records,
       parquetOptions: {
         createdBy: 'icebird-upsert-test',
-        column: () => ({ offsetIndex: 'always' }),
+        // Keyed by table field id: must never see the reserved delete-file fields.
+        column: field => ({ offsetIndex: columnOffsetIndex[field.id].offsetIndex }),
       },
     })
 
@@ -121,6 +124,7 @@ describe('icebergUpsert', () => {
       const buffer = await resolver.reader(path)
       const footer = parquetMetadata(await buffer.slice(0, buffer.byteLength))
       expect(footer.created_by).toBe('icebird-upsert-test')
+      if (path.endsWith('-deletes.parquet')) continue
       for (const column of footer.row_groups[0].columns) {
         expect(column.offset_index_length).toBeGreaterThan(0)
       }
