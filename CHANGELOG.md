@@ -1,5 +1,10 @@
 # Icebird Changelog
 
+## [0.10.0]
+ - Add `parquetOptions` to append, upsert, rewrite, and delete (including transaction append and delete) to configure the Parquet files written, with a per-column `column` callback
+ - `parquetOptions.codec` overrides the table's `write.parquet.compression-codec` for one operation
+ - Update hyparquet to 1.34.1 and hyparquet-writer to 0.18.3
+
 ## [0.9.11]
  - Update hyparquet to 1.34.0, hyparquet-writer to 0.18.2, and squirreling to 0.17.11
 
