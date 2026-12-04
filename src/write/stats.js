@@ -35,7 +35,8 @@ const TRUNCATE_16 = { kind: 'truncate', length: TRUNCATE_LIMIT }
  */
 export function parseMetricsMode(value) {
   if (typeof value !== 'string') return undefined
-  const text = value.trim().toLowerCase()
+  // No trimming: Java matches the whole value, so ` full ` is invalid there.
+  const text = value.toLowerCase()
   if (text === 'none' || text === 'counts' || text === 'full') return { kind: text }
   const match = /^truncate\((\d+)\)$/.exec(text)
   if (!match) return undefined
@@ -69,7 +70,7 @@ export function resolveMetricsConfig(metadata, schema) {
   // The whole value must be a non-negative 32-bit integer: `parseInt` would
   // read `0.5` as 0 and drop metrics from every column.
   const rawMax = properties[METRICS_MAX_INFERRED]
-  const parsedMax = typeof rawMax === 'string' && /^\d+$/.test(rawMax.trim()) ? Number(rawMax) : NaN
+  const parsedMax = typeof rawMax === 'string' && /^\d+$/.test(rawMax) ? Number(rawMax) : NaN
   const maxInferred = parsedMax <= MAX_INT32 ? parsedMax : MAX_INFERRED_DEFAULT
 
   // No prototype, so a column named `constructor` or `__proto__` is a plain key.

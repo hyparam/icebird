@@ -43,7 +43,8 @@ describe('parseMetricsMode', () => {
     expect(parseMetricsMode('none')).toEqual({ kind: 'none' })
     expect(parseMetricsMode('counts')).toEqual({ kind: 'counts' })
     expect(parseMetricsMode('full')).toEqual({ kind: 'full' })
-    expect(parseMetricsMode(' Truncate(64) ')).toEqual({ kind: 'truncate', length: 64 })
+    expect(parseMetricsMode('Truncate(64)')).toEqual({ kind: 'truncate', length: 64 })
+    expect(parseMetricsMode('FULL')).toEqual({ kind: 'full' })
   })
 
   it('ignores anything else', () => {
@@ -51,6 +52,17 @@ describe('parseMetricsMode', () => {
     expect(parseMetricsMode('truncate')).toBeUndefined()
     expect(parseMetricsMode('all')).toBeUndefined()
     expect(parseMetricsMode(undefined)).toBeUndefined()
+  })
+
+  it('ignores a mode padded with whitespace, as Java does', () => {
+    expect(parseMetricsMode(' full ')).toBeUndefined()
+    expect(parseMetricsMode('truncate(8) ')).toBeUndefined()
+    expect(parseMetricsMode('truncate( 8 )')).toBeUndefined()
+    const metrics = resolveMetricsConfig(metadataWith({
+      'write.metadata.metrics.default': 'none',
+      'write.metadata.metrics.column.repo': ' full ',
+    }), schema)
+    expect(metrics.columns.repo).toEqual({ kind: 'none' })
   })
 
   it('accepts lengths up to a signed 32-bit integer only', () => {
@@ -110,7 +122,7 @@ describe('resolveMetricsConfig', () => {
   })
 
   it('falls back to 100 for a negative or unparseable max', () => {
-    for (const value of ['-1', 'many', '0.5', '2x', '', '2147483648']) {
+    for (const value of ['-1', 'many', '0.5', '2x', '', ' 2 ', '2147483648']) {
       const metrics = resolveMetricsConfig(metadataWith({
         'write.metadata.metrics.max-inferred-column-defaults': value,
       }), schema)
