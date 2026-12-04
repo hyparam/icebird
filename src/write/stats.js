@@ -52,9 +52,11 @@ export function parseMetricsMode(value) {
  * partition spec. Later rules override earlier ones:
  *
  * 1. The first `write.metadata.metrics.max-inferred-column-defaults` (100)
- *    columns get `write.metadata.metrics.default`, or `truncate(16)` when it
- *    is unset. Columns past that count get the configured default, or no
- *    metrics when it is unset.
+ *    primitive columns get `write.metadata.metrics.default`, or
+ *    `truncate(16)` when it is unset. Columns past that count get the
+ *    configured default, or no metrics when it is unset. Nested leaves count
+ *    too, by their dotted names, each struct's own primitives before the
+ *    contents of its nested fields.
  * 2. Columns of the sort order keep bounds: the configured default, promoted
  *    to `truncate(16)` when that is unset, `none` or `counts`.
  * 3. `write.metadata.metrics.column.<name>` sets one column's mode.
@@ -79,12 +81,9 @@ export function resolveMetricsConfig(metadata, schema) {
   /** @type {Map<number, string>} */
   const nameById = new Map()
   let inferred = 0
-  for (const field of schema.fields) {
-    nameById.set(field.id, field.name)
-    const type = typeName(field.type)
-    if (type === 'list' || type === 'map' || type === 'struct') continue
-    if (inferred >= maxInferred) continue
-    columns[field.name] = configuredDefault ?? TRUNCATE_16
+  for (const name of inferenceOrder(schema.fields, '', nameById)) {
+    if (inferred >= maxInferred) break
+    columns[name] = configuredDefault ?? TRUNCATE_16
     inferred++
   }
   /** @type {MetricsMode} */
@@ -116,6 +115,95 @@ export function resolveMetricsConfig(metadata, schema) {
   }
 
   return { default: defaultMode, columns }
+}
+
+/**
+ * The names of a struct's primitive columns in the order Iceberg infers
+ * default metrics for them: the struct's own primitive fields first, then the
+ * contents of each nested field in turn. A struct field is `parent.child`, a
+ * list element `parent.element`, a map key and value `parent.key` and
+ * `parent.value`. Every visited field id is recorded in `nameById`.
+ *
+ * @param {Field[]} fields
+ * @param {string} prefix
+ * @param {Map<number, string>} nameById
+ * @returns {string[]}
+ */
+function inferenceOrder(fields, prefix, nameById) {
+  /** @type {string[]} */
+  const names = []
+  /**
+   * @param {number} id
+   * @param {string} name
+   * @param {IcebergType} type
+   */
+  function own(id, name, type) {
+    nameById.set(id, name)
+    if (typeof type === 'string') names.push(name)
+  }
+  /**
+   * @param {string} name
+   * @param {IcebergType} type
+   */
+  function descend(name, type) {
+    if (typeof type === 'string') return
+    if (type.type === 'struct') {
+      names.push(...inferenceOrder(type.fields, `${name}.`, nameById))
+    } else if (type.type === 'list') {
+      own(type['element-id'], `${name}.element`, type.element)
+      descend(`${name}.element`, type.element)
+    } else {
+      own(type['key-id'], `${name}.key`, type.key)
+      own(type['value-id'], `${name}.value`, type.value)
+      descend(`${name}.key`, type.key)
+      descend(`${name}.value`, type.value)
+    }
+  }
+  for (const field of fields) own(field.id, prefix + field.name, field.type)
+  for (const field of fields) descend(prefix + field.name, field.type)
+  return names
+}
+
+/**
+ * The primitive fields that get manifest metrics: top-level ones and those
+ * reached only through structs, with the dotted name their metrics mode is
+ * configured under and the path to their value in a record. Fields inside a
+ * list or map are left out.
+ *
+ * @param {Field[]} fields
+ * @param {string[]} parents
+ * @returns {{ field: Field, name: string, path: string[] }[]}
+ */
+function structLeaves(fields, parents) {
+  /** @type {{ field: Field, name: string, path: string[] }[]} */
+  const leaves = []
+  for (const field of fields) {
+    const path = [...parents, field.name]
+    if (typeof field.type === 'string') {
+      leaves.push({ field, name: path.join('.'), path })
+    } else if (field.type.type === 'struct') {
+      leaves.push(...structLeaves(field.type.fields, path))
+    }
+  }
+  return leaves
+}
+
+/**
+ * Read a nested field's value from a record. A null or missing struct on the
+ * way makes the field null, not undefined, so its write default is not
+ * applied.
+ *
+ * @param {Record<string, any>} record
+ * @param {string[]} path
+ * @returns {any}
+ */
+function nestedValue(record, path) {
+  let value = record
+  for (let i = 0; i < path.length - 1; i++) {
+    value = value[path[i]]
+    if (value === null || value === undefined) return null
+  }
+  return value[path[path.length - 1]]
 }
 
 /**
@@ -205,9 +293,11 @@ function leafColumns(fields, prefix) {
  * (value_counts, null_value_counts, nan_value_counts, lower_bounds,
  * upper_bounds), keyed by field id. Bounds are serialized per the Iceberg
  * single-value serialization spec; columns whose type lacks a serializer
- * are omitted from the bounds maps.
+ * are omitted from the bounds maps. Primitive fields nested in structs are
+ * reported under their own field ids; fields inside a list or map are not.
  *
- * `metrics` selects what each column reports, as resolved by
+ * `metrics` selects what each column reports, keyed by column name (dotted
+ * for a nested field, such as `customer.email`), as resolved by
  * `resolveMetricsConfig`: `none` omits the column, `counts` omits its bounds,
  * `truncate(N)` truncates string and binary bounds to N units, and `full`
  * keeps them whole. Without it every column uses `truncate(16)`.
@@ -235,21 +325,24 @@ export function computeColumnStats(records, schema, metrics) {
   /** @type {Record<number, Uint8Array>} */
   const upper_bounds = {}
 
-  for (const field of schema.fields) {
+  // Iceberg metrics are reported per leaf field id: a struct's primitive
+  // fields each get an entry, the struct itself never does (Spark and
+  // pyiceberg write none keyed by a parent id). Fields inside a list or map
+  // are skipped.
+  for (const { field, name, path } of structLeaves(schema.fields, [])) {
     const type = typeName(field.type)
     if (type === 'unknown') continue
-    // Iceberg metrics are reported per-leaf field id. Skip nested top-level
-    // fields entirely rather than emit value_counts keyed by the parent id
-    // (which Spark/pyiceberg never write).
-    if (type === 'list' || type === 'map' || type === 'struct') continue
+    const nested = path.length > 1
 
     // An own-property check: a caller's plain object must not answer for an
     // inherited name such as `constructor`.
-    const mode = metrics && Object.hasOwn(metrics.columns, field.name) ? metrics.columns[field.name] : metrics?.default
+    const mode = metrics && Object.hasOwn(metrics.columns, name) ? metrics.columns[name] : metrics?.default
     if (mode?.kind === 'none') continue
     const limit = mode?.kind === 'full' ? Infinity : mode?.kind === 'truncate' ? mode.length : TRUNCATE_LIMIT
 
     if (isGeoType(type)) {
+      // Geospatial bounds read the column straight off the record.
+      if (nested) continue
       if (mode?.kind === 'counts') {
         // Counts need no bounding box: do not walk the geometries.
         value_counts[field.id] = BigInt(records.length)
@@ -273,7 +366,7 @@ export function computeColumnStats(records, schema, metrics) {
     const cmp = trackBounds ? writeComparator(field.type) : undefined
     const writeDefault = field['write-default']
     for (const record of records) {
-      let v = record[field.name]
+      let v = nested ? nestedValue(record, path) : record[field.name]
       if (v === undefined && writeDefault !== undefined) v = writeDefault
       if (v === null || v === undefined) {
         nulls++

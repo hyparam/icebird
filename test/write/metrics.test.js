@@ -265,6 +265,124 @@ describe('computeColumnStats with metrics', () => {
   })
 })
 
+describe('nested struct leaves', () => {
+  /** @type {Schema} */
+  const nested = {
+    type: 'struct',
+    'schema-id': 0,
+    fields: [
+      { id: 1, name: 'customer', required: false, type: {
+        type: 'struct',
+        'schema-id': 0,
+        fields: [
+          { id: 2, name: 'email', required: false, type: 'string' },
+          { id: 3, name: 'address', required: false, type: {
+            type: 'struct',
+            'schema-id': 0,
+            fields: [{ id: 4, name: 'zip', required: false, type: 'int' }],
+          } },
+        ],
+      } },
+      { id: 5, name: 'id', required: true, type: 'long' },
+      { id: 6, name: 'tags', required: false, type: { type: 'list', 'element-id': 7, 'element-required': false, element: 'string' } },
+    ],
+  }
+  const email = 'someone.with.a.long.name@example.com'
+  const records = [
+    { id: 1n, customer: { email, address: { zip: 94110 } }, tags: ['a'] },
+    { id: 2n, customer: { email: 'ann@example.com', address: null }, tags: [] },
+    { id: 3n, customer: null, tags: null },
+    { id: 4n, tags: ['b'] },
+  ]
+  const truncate16 = { kind: 'truncate', length: 16 }
+
+  it('reports counts and bounds under the leaf field ids, never the struct or list ids', () => {
+    const stats = computeColumnStats(records, nested)
+    expect(Object.keys(stats.value_counts)).toEqual(['2', '4', '5'])
+    expect(stats.value_counts).toEqual({ 2: 4n, 4: 4n, 5: 4n })
+    // A null or missing struct makes its fields null.
+    expect(stats.null_value_counts).toEqual({ 2: 2n, 4: 3n, 5: 0n })
+    expect(text.decode(stats.lower_bounds[2])).toBe('ann@example.com')
+    expect(text.decode(stats.upper_bounds[2])).toBe('someone.with.a.m')
+    expect(new DataView(stats.lower_bounds[4].buffer).getInt32(0, true)).toBe(94110)
+  })
+
+  it('applies a mode set on the dotted name', () => {
+    const full = resolveMetricsConfig({
+      ...metadataWith({ 'write.metadata.metrics.column.customer.email': 'full' }),
+      schemas: [nested],
+    }, nested)
+    expect(full.columns['customer.email']).toEqual({ kind: 'full' })
+    expect(text.decode(computeColumnStats(records, nested, full).upper_bounds[2])).toBe(email)
+
+    const none = resolveMetricsConfig(metadataWith({
+      'write.metadata.metrics.column.customer.email': 'none',
+      'write.metadata.metrics.column.customer.address.zip': 'counts',
+    }), nested)
+    const stats = computeColumnStats(records, nested, none)
+    expect(stats.value_counts).toEqual({ 4: 4n, 5: 4n })
+    expect(Object.keys(stats.lower_bounds)).toEqual(['5'])
+  })
+
+  it('infers defaults for a struct\'s own primitives before its nested fields', () => {
+    /**
+     * @param {string} max
+     * @returns {string[]}
+     */
+    function inferred(max) {
+      return Object.keys(resolveMetricsConfig(metadataWith({
+        'write.metadata.metrics.max-inferred-column-defaults': max,
+      }), nested).columns)
+    }
+    expect(inferred('1')).toEqual(['id'])
+    expect(inferred('2')).toEqual(['id', 'customer.email'])
+    expect(inferred('3')).toEqual(['id', 'customer.email', 'customer.address.zip'])
+    expect(inferred('4')).toEqual(['id', 'customer.email', 'customer.address.zip', 'tags.element'])
+  })
+
+  it('keeps bounds on a nested sort column', () => {
+    /** @type {TableMetadata} */
+    const metadata = {
+      ...metadataWith({ 'write.metadata.metrics.default': 'counts' }),
+      'default-sort-order-id': 1,
+      'sort-orders': [{ 'order-id': 1, fields: [
+        { transform: 'identity', 'source-id': 2, direction: 'asc', 'null-order': 'nulls-last' },
+      ] }],
+    }
+    expect(resolveMetricsConfig(metadata, nested).columns['customer.email']).toEqual(truncate16)
+  })
+
+  it('writes the nested bounds to the manifest entry', async () => {
+    const tableUrl = 'http://test/metrics-nested'
+    const { resolver } = memResolver()
+    const catalog = fileCatalog({ resolver })
+    await icebergCreateTable({
+      catalog, tableUrl, schema: nested,
+      properties: { 'write.metadata.metrics.column.customer.email': 'full' },
+    })
+    await icebergAppend({ catalog, tableUrl, records })
+    const metadata = await icebergMetadata({ tableUrl, resolver })
+    const { dataEntries } = splitManifestEntries(await icebergManifests({ metadata, resolver }))
+    const file = dataEntries[0].data_file
+    /**
+     * @param {any} map
+     * @param {number} id
+     * @returns {any}
+     */
+    function at(map, id) {
+      return Array.isArray(map) ? map.find(e => Number(e.key) === id)?.value : map[id]
+    }
+    expect(text.decode(at(file.upper_bounds, 2))).toBe(email)
+    expect(text.decode(at(file.lower_bounds, 2))).toBe('ann@example.com')
+    expect(at(file.null_value_counts, 2)).toBe(2n)
+    expect(at(file.value_counts, 1)).toBeUndefined()
+
+    const parquet = await parquetMetadataAsync(await resolver.reader(file.file_path))
+    const column = parquet.row_groups[0].columns.find(c => c.meta_data?.path_in_schema.join('.') === 'customer.email')
+    expect(column?.meta_data?.statistics?.max_value).toBe(email)
+  })
+})
+
 describe('computeColumnStats bounds safety', () => {
   /** @type {Schema} */
   const binarySchema = {
