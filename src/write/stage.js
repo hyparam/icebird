@@ -11,7 +11,7 @@ import {
   currentSnapshot,
   normalizeCurrentSnapshotId,
 } from './snapshot.js'
-import { computeColumnStats, longestMetricsBound, resolveMetricsConfig } from './stats.js'
+import { computeColumnStats, configuredMetricsLength, resolveMetricsConfig } from './stats.js'
 
 /**
  * @import {CompressionCodec} from 'hyparquet'
@@ -78,7 +78,7 @@ export async function prepareAppend({ tableUrl, metadata, records, resolver, sor
   const manifestUuid = uuid4()
   checkWriteFormat(metadata.properties?.['write.format.default'])
   const writeOptions = resolveParquetOptions(metadata, parquetOptions)
-  const metrics = resolveMetricsConfig(metadata)
+  const metrics = resolveMetricsConfig(metadata, schema)
 
   // Resolve the sort order to apply (table default unless overridden). An
   // empty order yields no comparator and leaves records in input order.
@@ -468,8 +468,8 @@ export function checkWriteFormat(value) {
  * `write.metadata.metrics.*` properties, when the caller did not choose them.
  *
  * The Parquet writer has one truncation length for the whole file, so it
- * takes the longest bound any column keeps: Parquet statistics are then never
- * shorter than the manifest bounds for the same column.
+ * takes the longest bound the properties ask for: Parquet statistics are then
+ * never shorter than a configured manifest bound.
  *
  * @param {TableMetadata} metadata
  * @param {ParquetOptions} [parquetOptions]
@@ -478,9 +478,8 @@ export function checkWriteFormat(value) {
 export function resolveParquetOptions(metadata, parquetOptions) {
   const codec = parquetOptions?.codec ??
     resolveParquetCodec(metadata.properties?.['write.parquet.compression-codec'])
-  const metrics = resolveMetricsConfig(metadata)
   const statisticsTruncateLength = parquetOptions?.statisticsTruncateLength ??
-    (metrics ? longestMetricsBound(metrics) : undefined)
+    configuredMetricsLength(metadata)
   return {
     ...parquetOptions,
     codec,

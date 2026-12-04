@@ -16,68 +16,125 @@ const TRUNCATE_LIMIT = 16
 
 const METRICS_DEFAULT = 'write.metadata.metrics.default'
 const METRICS_COLUMN = 'write.metadata.metrics.column.'
+const METRICS_MAX_INFERRED = 'write.metadata.metrics.max-inferred-column-defaults'
+const MAX_INFERRED_DEFAULT = 100
+
+/** @type {MetricsMode} */
+const TRUNCATE_16 = { kind: 'truncate', length: TRUNCATE_LIMIT }
 
 /**
  * Parse an Iceberg metrics mode: `none`, `counts`, `truncate(N)` or `full`.
+ * Returns undefined for anything else. Like the Java implementation, an
+ * invalid mode is ignored rather than failing the write.
  *
- * @param {string} value
- * @param {string} property - property name, for the error message
- * @returns {MetricsMode}
+ * @param {string | undefined} value
+ * @returns {MetricsMode | undefined}
  */
-export function parseMetricsMode(value, property) {
+export function parseMetricsMode(value) {
+  if (typeof value !== 'string') return undefined
   const text = value.trim().toLowerCase()
   if (text === 'none' || text === 'counts' || text === 'full') return { kind: text }
   const match = /^truncate\((\d+)\)$/.exec(text)
-  const length = match ? Number(match[1]) : 0
-  if (!Number.isSafeInteger(length) || length < 1) {
-    throw new Error(`invalid ${property}: ${value}`)
-  }
+  if (!match) return undefined
+  const length = Number(match[1])
+  if (!Number.isSafeInteger(length) || length < 1) return undefined
   return { kind: 'truncate', length }
 }
 
 /**
- * Resolve the table's column metrics modes from the standard
- * `write.metadata.metrics.default` and `write.metadata.metrics.column.<name>`
- * properties. Returns undefined when the table sets neither, so callers keep
- * the `truncate(16)` default.
+ * Resolve each column's metrics mode the way Iceberg's Java `MetricsConfig`
+ * does, from the table properties, schema, default sort order and default
+ * partition spec. Later rules override earlier ones:
+ *
+ * 1. The first `write.metadata.metrics.max-inferred-column-defaults` (100)
+ *    columns get `write.metadata.metrics.default`, or `truncate(16)` when it
+ *    is unset. Columns past that count get the configured default, or no
+ *    metrics when it is unset.
+ * 2. Columns of the sort order keep bounds: the configured default, promoted
+ *    to `truncate(16)` when that is unset, `none` or `counts`.
+ * 3. `write.metadata.metrics.column.<name>` sets one column's mode.
+ * 4. Source columns of order-preserving partition fields get `full`.
  *
  * @param {TableMetadata} metadata
- * @returns {MetricsConfig | undefined}
+ * @param {Schema} schema
+ * @returns {MetricsConfig}
  */
-export function resolveMetricsConfig(metadata) {
+export function resolveMetricsConfig(metadata, schema) {
   const properties = metadata.properties ?? {}
-  /** @type {MetricsMode | undefined} */
-  let defaultMode
+  const configuredDefault = parseMetricsMode(properties[METRICS_DEFAULT])
+  const parsedMax = Number.parseInt(properties[METRICS_MAX_INFERRED], 10)
+  const maxInferred = Number.isSafeInteger(parsedMax) && parsedMax >= 0 ? parsedMax : MAX_INFERRED_DEFAULT
+
   /** @type {Record<string, MetricsMode>} */
   const columns = {}
-  let any = false
-  for (const [key, value] of Object.entries(properties)) {
-    if (key === METRICS_DEFAULT) {
-      defaultMode = parseMetricsMode(value, key)
-      any = true
-    } else if (key.startsWith(METRICS_COLUMN)) {
-      columns[key.slice(METRICS_COLUMN.length)] = parseMetricsMode(value, key)
-      any = true
-    }
+  /** @type {Map<number, string>} */
+  const nameById = new Map()
+  let inferred = 0
+  for (const field of schema.fields) {
+    nameById.set(field.id, field.name)
+    const type = typeName(field.type)
+    if (type === 'list' || type === 'map' || type === 'struct') continue
+    if (inferred >= maxInferred) continue
+    columns[field.name] = configuredDefault ?? TRUNCATE_16
+    inferred++
   }
-  if (!any) return undefined
-  return { default: defaultMode ?? { kind: 'truncate', length: TRUNCATE_LIMIT }, columns }
+  /** @type {MetricsMode} */
+  const defaultMode = configuredDefault ?? (inferred < maxInferred ? TRUNCATE_16 : { kind: 'none' })
+
+  const sortMode = !configuredDefault || configuredDefault.kind === 'none' || configuredDefault.kind === 'counts'
+    ? TRUNCATE_16
+    : configuredDefault
+  const sortOrder = (metadata['sort-orders'] ?? []).find(o => o['order-id'] === (metadata['default-sort-order-id'] ?? 0))
+  for (const field of sortOrder?.fields ?? []) {
+    const sourceId = field['source-id']
+    const name = sourceId === undefined ? undefined : nameById.get(sourceId)
+    if (name !== undefined && preservesOrder(field.transform)) columns[name] = sortMode
+  }
+
+  for (const [key, value] of Object.entries(properties)) {
+    if (!key.startsWith(METRICS_COLUMN)) continue
+    const mode = parseMetricsMode(value)
+    if (mode) columns[key.slice(METRICS_COLUMN.length)] = mode
+  }
+
+  const spec = (metadata['partition-specs'] ?? []).find(s => s['spec-id'] === metadata['default-spec-id'])
+  for (const field of spec?.fields ?? []) {
+    const sourceId = field['source-id']
+    const name = sourceId === undefined ? undefined : nameById.get(sourceId)
+    if (name !== undefined && preservesOrder(field.transform)) columns[name] = { kind: 'full' }
+  }
+
+  return { default: defaultMode, columns }
 }
 
 /**
- * The longest string or binary bound any column of the table keeps, in
- * truncation units, or undefined when no column keeps bounds. `full` is
- * Infinity. Used to keep Parquet statistics at least as long as the
- * manifest bounds.
+ * Whether a partition or sort transform preserves the order of its source
+ * values: every transform except `bucket` and `void`.
  *
- * @param {MetricsConfig} metrics
+ * @param {string} transform
+ * @returns {boolean}
+ */
+function preservesOrder(transform) {
+  return !transform.startsWith('bucket') && transform !== 'void'
+}
+
+/**
+ * The longest string or binary bound the table's metrics properties ask for,
+ * in truncation units, or undefined when no property asks for bounds. `full`
+ * is Infinity. Only the configured properties count, not modes inferred from
+ * the sort order or partition spec, so a table that sets none keeps the
+ * Parquet writer's own default.
+ *
+ * @param {TableMetadata} metadata
  * @returns {number | undefined}
  */
-export function longestMetricsBound(metrics) {
+export function configuredMetricsLength(metadata) {
   /** @type {number | undefined} */
   let longest
-  for (const mode of [metrics.default, ...Object.values(metrics.columns)]) {
-    const length = mode.kind === 'full' ? Infinity : mode.kind === 'truncate' ? mode.length : undefined
+  for (const [key, value] of Object.entries(metadata.properties ?? {})) {
+    if (key !== METRICS_DEFAULT && !key.startsWith(METRICS_COLUMN)) continue
+    const mode = parseMetricsMode(value)
+    const length = mode?.kind === 'full' ? Infinity : mode?.kind === 'truncate' ? mode.length : undefined
     if (length !== undefined && (longest === undefined || length > longest)) longest = length
   }
   return longest

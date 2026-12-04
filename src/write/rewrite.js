@@ -116,7 +116,7 @@ export async function icebergStageRewrite({
 
   checkWriteFormat(metadata.properties?.['write.format.default'])
   const writeOptions = resolveParquetOptions(metadata, parquetOptions)
-  const metrics = resolveMetricsConfig(metadata)
+  const metrics = resolveMetricsConfig(metadata, schema)
 
   // Manifest records (for the list rewrite) and their decoded entries (for
   // victim/survivor partitioning), zipped by path. `icebergManifests` also

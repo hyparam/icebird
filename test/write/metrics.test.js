@@ -6,7 +6,7 @@ import { icebergManifests, splitManifestEntries } from '../../src/manifest.js'
 import { icebergMetadata } from '../../src/metadata.js'
 import { icebergQuery } from '../../src/sql/icebergQuery.js'
 import { resolveParquetOptions } from '../../src/write/stage.js'
-import { computeColumnStats, longestMetricsBound, parseMetricsMode, resolveMetricsConfig } from '../../src/write/stats.js'
+import { computeColumnStats, configuredMetricsLength, parseMetricsMode, resolveMetricsConfig } from '../../src/write/stats.js'
 import { icebergAppend, icebergCreateTable } from '../../src/write/write.js'
 import { memResolver } from '../helpers.js'
 
@@ -40,37 +40,135 @@ function metadataWith(properties) {
 
 describe('parseMetricsMode', () => {
   it('parses the four Iceberg modes', () => {
-    expect(parseMetricsMode('none', 'p')).toEqual({ kind: 'none' })
-    expect(parseMetricsMode('counts', 'p')).toEqual({ kind: 'counts' })
-    expect(parseMetricsMode('full', 'p')).toEqual({ kind: 'full' })
-    expect(parseMetricsMode(' Truncate(64) ', 'p')).toEqual({ kind: 'truncate', length: 64 })
+    expect(parseMetricsMode('none')).toEqual({ kind: 'none' })
+    expect(parseMetricsMode('counts')).toEqual({ kind: 'counts' })
+    expect(parseMetricsMode('full')).toEqual({ kind: 'full' })
+    expect(parseMetricsMode(' Truncate(64) ')).toEqual({ kind: 'truncate', length: 64 })
   })
 
-  it('rejects anything else, naming the property', () => {
-    expect(() => parseMetricsMode('truncate(0)', 'write.metadata.metrics.default'))
-      .toThrow('invalid write.metadata.metrics.default: truncate(0)')
-    expect(() => parseMetricsMode('truncate', 'p')).toThrow('invalid p: truncate')
-    expect(() => parseMetricsMode('all', 'p')).toThrow('invalid p: all')
+  it('ignores anything else', () => {
+    expect(parseMetricsMode('truncate(0)')).toBeUndefined()
+    expect(parseMetricsMode('truncate')).toBeUndefined()
+    expect(parseMetricsMode('all')).toBeUndefined()
+    expect(parseMetricsMode(undefined)).toBeUndefined()
   })
 })
 
 describe('resolveMetricsConfig', () => {
-  it('is undefined when the table sets no metrics property', () => {
-    expect(resolveMetricsConfig(metadataWith())).toBeUndefined()
-    expect(resolveMetricsConfig(metadataWith({ 'write.parquet.compression-codec': 'snappy' }))).toBeUndefined()
+  const truncate16 = { kind: 'truncate', length: 16 }
+
+  it('gives every column truncate(16) when the table sets nothing', () => {
+    expect(resolveMetricsConfig(metadataWith(), schema)).toEqual({
+      default: truncate16,
+      columns: { id: truncate16, repo: truncate16, note: truncate16 },
+    })
   })
 
   it('reads the default and per-column overrides', () => {
     const metrics = resolveMetricsConfig(metadataWith({
       'write.metadata.metrics.default': 'counts',
       'write.metadata.metrics.column.repo': 'truncate(64)',
-    }))
-    expect(metrics).toEqual({ default: { kind: 'counts' }, columns: { repo: { kind: 'truncate', length: 64 } } })
+    }), schema)
+    expect(metrics).toEqual({
+      default: { kind: 'counts' },
+      columns: { id: { kind: 'counts' }, repo: { kind: 'truncate', length: 64 }, note: { kind: 'counts' } },
+    })
   })
 
-  it('keeps truncate(16) as the default beside a column override', () => {
-    const metrics = resolveMetricsConfig(metadataWith({ 'write.metadata.metrics.column.repo': 'full' }))
-    expect(metrics?.default).toEqual({ kind: 'truncate', length: 16 })
+  it('ignores an invalid mode', () => {
+    const metrics = resolveMetricsConfig(metadataWith({
+      'write.metadata.metrics.default': 'everything',
+      'write.metadata.metrics.column.repo': 'truncate(-1)',
+    }), schema)
+    expect(metrics.default).toEqual(truncate16)
+    expect(metrics.columns.repo).toEqual(truncate16)
+  })
+
+  it('stops inferring defaults past max-inferred-column-defaults', () => {
+    const metrics = resolveMetricsConfig(metadataWith({
+      'write.metadata.metrics.max-inferred-column-defaults': '2',
+    }), schema)
+    expect(metrics).toEqual({ default: { kind: 'none' }, columns: { id: truncate16, repo: truncate16 } })
+
+    const stats = computeColumnStats([{ id: 1n, repo: 'a', note: 'b' }], schema, metrics)
+    expect(Object.keys(stats.value_counts)).toEqual(['1', '2'])
+  })
+
+  it('applies a configured default past the inferred count', () => {
+    const metrics = resolveMetricsConfig(metadataWith({
+      'write.metadata.metrics.default': 'full',
+      'write.metadata.metrics.max-inferred-column-defaults': '1',
+    }), schema)
+    expect(metrics.default).toEqual({ kind: 'full' })
+    expect(metrics.columns).toEqual({ id: { kind: 'full' } })
+  })
+
+  it('falls back to 100 for a negative or unparseable max', () => {
+    for (const value of ['-1', 'many']) {
+      const metrics = resolveMetricsConfig(metadataWith({
+        'write.metadata.metrics.max-inferred-column-defaults': value,
+      }), schema)
+      expect(Object.keys(metrics.columns)).toEqual(['id', 'repo', 'note'])
+    }
+  })
+
+  it('keeps bounds on sort columns when the default drops them', () => {
+    /** @type {TableMetadata} */
+    const metadata = {
+      ...metadataWith({ 'write.metadata.metrics.default': 'counts' }),
+      'default-sort-order-id': 1,
+      'sort-orders': [{ 'order-id': 1, fields: [
+        { transform: 'identity', 'source-id': 2, direction: 'asc', 'null-order': 'nulls-last' },
+        { transform: 'bucket[4]', 'source-id': 3, direction: 'asc', 'null-order': 'nulls-last' },
+      ] }],
+    }
+    const metrics = resolveMetricsConfig(metadata, schema)
+    expect(metrics.columns.repo).toEqual(truncate16)
+    expect(metrics.columns.note).toEqual({ kind: 'counts' })
+  })
+
+  it('keeps a sort column past the inferred count, and lets a column property override it', () => {
+    /** @type {TableMetadata} */
+    const metadata = {
+      ...metadataWith({
+        'write.metadata.metrics.max-inferred-column-defaults': '1',
+        'write.metadata.metrics.column.repo': 'none',
+      }),
+      'default-sort-order-id': 1,
+      'sort-orders': [{ 'order-id': 1, fields: [
+        { transform: 'identity', 'source-id': 2, direction: 'asc', 'null-order': 'nulls-last' },
+        { transform: 'identity', 'source-id': 3, direction: 'asc', 'null-order': 'nulls-last' },
+      ] }],
+    }
+    const metrics = resolveMetricsConfig(metadata, schema)
+    expect(metrics.columns).toEqual({ id: truncate16, repo: { kind: 'none' }, note: truncate16 })
+  })
+
+  it('uses the sort order default when it keeps bounds', () => {
+    /** @type {TableMetadata} */
+    const metadata = {
+      ...metadataWith({ 'write.metadata.metrics.default': 'truncate(32)' }),
+      'default-sort-order-id': 1,
+      'sort-orders': [{ 'order-id': 1, fields: [
+        { transform: 'identity', 'source-id': 2, direction: 'asc', 'null-order': 'nulls-last' },
+      ] }],
+    }
+    expect(resolveMetricsConfig(metadata, schema).columns.repo).toEqual({ kind: 'truncate', length: 32 })
+  })
+
+  it('forces full on order-preserving partition source columns', () => {
+    /** @type {TableMetadata} */
+    const metadata = {
+      ...metadataWith({ 'write.metadata.metrics.column.repo': 'none' }),
+      'default-spec-id': 0,
+      'partition-specs': [{ 'spec-id': 0, fields: [
+        { 'source-id': 2, 'field-id': 1000, name: 'repo', transform: 'identity' },
+        { 'source-id': 3, 'field-id': 1001, name: 'note_bucket', transform: 'bucket[8]' },
+      ] }],
+    }
+    const metrics = resolveMetricsConfig(metadata, schema)
+    expect(metrics.columns.repo).toEqual({ kind: 'full' })
+    expect(metrics.columns.note).toEqual(truncate16)
   })
 })
 
@@ -114,7 +212,7 @@ describe('resolveParquetOptions with metrics', () => {
     expect('statisticsTruncateLength' in resolveParquetOptions(metadataWith())).toBe(false)
   })
 
-  it('uses the longest bound any column keeps', () => {
+  it('uses the longest bound the properties ask for', () => {
     expect(resolveParquetOptions(metadataWith({
       'write.metadata.metrics.column.repo': 'truncate(64)',
     })).statisticsTruncateLength).toBe(64)
@@ -122,7 +220,22 @@ describe('resolveParquetOptions with metrics', () => {
       'write.metadata.metrics.default': 'truncate(8)',
       'write.metadata.metrics.column.repo': 'full',
     })).statisticsTruncateLength).toBe(Infinity)
-    expect(longestMetricsBound({ default: { kind: 'counts' }, columns: { repo: { kind: 'none' } } })).toBeUndefined()
+    expect(configuredMetricsLength(metadataWith({
+      'write.metadata.metrics.default': 'counts',
+      'write.metadata.metrics.column.repo': 'none',
+    }))).toBeUndefined()
+  })
+
+  it('ignores modes inferred from the partition spec', () => {
+    /** @type {TableMetadata} */
+    const metadata = {
+      ...metadataWith(),
+      'default-spec-id': 0,
+      'partition-specs': [{ 'spec-id': 0, fields: [
+        { 'source-id': 2, 'field-id': 1000, name: 'repo', transform: 'identity' },
+      ] }],
+    }
+    expect('statisticsTruncateLength' in resolveParquetOptions(metadata)).toBe(false)
   })
 
   it('keeps the caller\'s choice', () => {
