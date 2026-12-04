@@ -352,6 +352,42 @@ describe('nested struct leaves', () => {
     expect(resolveMetricsConfig(metadata, nested).columns['customer.email']).toEqual(truncate16)
   })
 
+  it('resolves a missing struct through its write default, as the writer does', async () => {
+    /** @type {Schema} */
+    const defaulted = {
+      type: 'struct',
+      'schema-id': 0,
+      fields: [
+        { id: 1, name: 'id', required: true, type: 'long' },
+        { id: 2, name: 'meta', required: false, 'write-default': {}, type: {
+          type: 'struct',
+          'schema-id': 0,
+          fields: [{ id: 3, name: 'n', required: false, 'write-default': 0, type: 'int' }],
+        } },
+      ],
+    }
+    // Every row omits the struct: the writer stores n = 0, not null.
+    const omitted = computeColumnStats([{ id: 1n }, { id: 2n }], defaulted)
+    expect(omitted.null_value_counts[3]).toBe(0n)
+    expect(new DataView(omitted.lower_bounds[3].buffer).getInt32(0, true)).toBe(0)
+    expect(new DataView(omitted.upper_bounds[3].buffer).getInt32(0, true)).toBe(0)
+
+    // An explicit null struct stays null; a present struct uses the leaf default.
+    const mixed = computeColumnStats([{ id: 1n, meta: null }, { id: 2n, meta: {} }, { id: 3n, meta: { n: 7 } }], defaulted)
+    expect(mixed.null_value_counts[3]).toBe(1n)
+    expect(new DataView(mixed.lower_bounds[3].buffer).getInt32(0, true)).toBe(0)
+    expect(new DataView(mixed.upper_bounds[3].buffer).getInt32(0, true)).toBe(7)
+
+    // The manifest agrees with what a read returns.
+    const tableUrl = 'http://test/metrics-struct-default'
+    const { resolver } = memResolver()
+    const catalog = fileCatalog({ resolver })
+    await icebergCreateTable({ catalog, tableUrl, schema: defaulted, formatVersion: 3 })
+    await icebergAppend({ catalog, tableUrl, records: [{ id: 1n }, { id: 2n }] })
+    const rows = await collect(await icebergQuery({ query: 'SELECT id, meta FROM t', tables: { t: tableUrl }, resolver }))
+    expect(rows.map(row => row.meta)).toEqual([{ n: 0 }, { n: 0 }])
+  })
+
   it('writes the nested bounds to the manifest entry', async () => {
     const tableUrl = 'http://test/metrics-nested'
     const { resolver } = memResolver()

@@ -167,43 +167,48 @@ function inferenceOrder(fields, prefix, nameById) {
 /**
  * The primitive fields that get manifest metrics: top-level ones and those
  * reached only through structs, with the dotted name their metrics mode is
- * configured under and the path to their value in a record. Fields inside a
- * list or map are left out.
+ * configured under and the chain of fields leading to them, outermost first
+ * and the leaf last. Fields inside a list or map are left out.
  *
  * @param {Field[]} fields
- * @param {string[]} parents
- * @returns {{ field: Field, name: string, path: string[] }[]}
+ * @param {Field[]} parents
+ * @returns {{ field: Field, name: string, chain: Field[] }[]}
  */
 function structLeaves(fields, parents) {
-  /** @type {{ field: Field, name: string, path: string[] }[]} */
+  /** @type {{ field: Field, name: string, chain: Field[] }[]} */
   const leaves = []
   for (const field of fields) {
-    const path = [...parents, field.name]
+    const chain = [...parents, field]
     if (typeof field.type === 'string') {
-      leaves.push({ field, name: path.join('.'), path })
+      leaves.push({ field, name: chain.map(f => f.name).join('.'), chain })
     } else if (field.type.type === 'struct') {
-      leaves.push(...structLeaves(field.type.fields, path))
+      leaves.push(...structLeaves(field.type.fields, chain))
     }
   }
   return leaves
 }
 
 /**
- * Read a nested field's value from a record. A null or missing struct on the
- * way makes the field null, not undefined, so its write default is not
- * applied.
+ * Read a nested field's value from a record, resolving each enclosing struct
+ * as the Parquet writer does: a missing struct takes its write default, and
+ * a struct that is null, explicitly or for want of a default, makes the field
+ * null. The field's own write default is left to the caller, which applies
+ * it to an undefined result.
  *
  * @param {Record<string, any>} record
- * @param {string[]} path
+ * @param {Field[]} chain - enclosing struct fields, then the leaf
  * @returns {any}
  */
-function nestedValue(record, path) {
+function nestedValue(record, chain) {
   let value = record
-  for (let i = 0; i < path.length - 1; i++) {
-    value = value[path[i]]
-    if (value === null || value === undefined) return null
+  for (let i = 0; i < chain.length - 1; i++) {
+    const parent = chain[i]
+    let struct = value[parent.name]
+    if (struct === undefined) struct = parent['write-default']
+    if (struct === null || struct === undefined) return null
+    value = struct
   }
-  return value[path[path.length - 1]]
+  return value[chain[chain.length - 1].name]
 }
 
 /**
@@ -329,10 +334,10 @@ export function computeColumnStats(records, schema, metrics) {
   // fields each get an entry, the struct itself never does (Spark and
   // pyiceberg write none keyed by a parent id). Fields inside a list or map
   // are skipped.
-  for (const { field, name, path } of structLeaves(schema.fields, [])) {
+  for (const { field, name, chain } of structLeaves(schema.fields, [])) {
     const type = typeName(field.type)
     if (type === 'unknown') continue
-    const nested = path.length > 1
+    const nested = chain.length > 1
 
     // An own-property check: a caller's plain object must not answer for an
     // inherited name such as `constructor`.
@@ -366,7 +371,7 @@ export function computeColumnStats(records, schema, metrics) {
     const cmp = trackBounds ? writeComparator(field.type) : undefined
     const writeDefault = field['write-default']
     for (const record of records) {
-      let v = nested ? nestedValue(record, path) : record[field.name]
+      let v = nested ? nestedValue(record, chain) : record[field.name]
       if (v === undefined && writeDefault !== undefined) v = writeDefault
       if (v === null || v === undefined) {
         nulls++

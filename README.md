@@ -270,19 +270,6 @@ await icebergAppend({
 
 Icebird supplies the output writer, schema, column data, and `iceberg.schema` footer metadata. Compression defaults to the table's `write.parquet.compression-codec` property; set `parquetOptions.codec` to override it for one operation. The installed Hyparquet Writer controls which options and values work.
 
-Column metrics follow the standard table properties, resolved as Iceberg's Java implementation does. `write.metadata.metrics.default` sets the mode for every column and `write.metadata.metrics.column.<name>` overrides one column. The modes are `none`, `counts`, `truncate(N)`, and `full`; the default is `truncate(16)`, and an invalid mode is ignored. When no default is set, only the first `write.metadata.metrics.max-inferred-column-defaults` (100) columns get metrics. Columns of the table's sort order always keep bounds, and source columns of partition fields other than `bucket` and `void` keep full bounds. String and binary bounds longer than the default let a filter skip files whose values share a long prefix, such as URLs:
-
-```javascript
-await icebergCreateTable({
-  catalog,
-  tableUrl,
-  schema,
-  properties: { 'write.metadata.metrics.column.git_remote': 'truncate(64)' },
-})
-```
-
-When a table sets a metrics mode property, Parquet statistics are written long enough to keep the longest bound those properties ask for (four bytes for each code point of a `truncate(N)`), unless `parquetOptions.statisticsTruncateLength` is set.
-
 If the table is created with a `sortOrder`, `icebergAppend` orders the rows in each written file by that order (tightening per-file column bounds for scan pruning). `icebergRewrite` compacts the current snapshot — reading every live row (deletes applied), sorting globally, and rewriting into consolidated, non-overlapping files via a `replace` snapshot (v2 tables):
 
 ```javascript
