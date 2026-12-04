@@ -30,7 +30,7 @@ const POSITION_DELETE_SCHEMA = {
  * @param {object} options
  * @param {Writer} options.writer
  * @param {{file_path: string, pos: bigint|number}[]} options.deletes
- * @param {ParquetOptions} [options.parquetOptions] - file-level writer options; `column` is ignored
+ * @param {ParquetOptions} [options.parquetOptions] - file and position-delete column options
  * @returns {Promise<{
  *   record_count: bigint,
  *   value_counts: Record<number, bigint>,
@@ -62,9 +62,10 @@ export async function writePositionDeleteFile({ writer, deletes, parquetOptions 
     return 0
   })
 
-  // The column callback is written against the table schema, not the reserved delete fields
+  const columnOptions = parquetOptions?.positionDeleteColumnOptions
   await writeParquet({
-    writer, schema: POSITION_DELETE_SCHEMA, records, parquetOptions: { ...parquetOptions, column: undefined },
+    writer, schema: POSITION_DELETE_SCHEMA, records,
+    parquetOptions: { ...parquetOptions, column: () => columnOptions },
   })
 
   const { value_counts, null_value_counts, lower_bounds, upper_bounds } =
