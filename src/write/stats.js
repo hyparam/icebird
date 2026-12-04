@@ -93,7 +93,8 @@ export function resolveMetricsConfig(metadata, schema) {
     : configuredDefault
   const sortOrder = (metadata['sort-orders'] ?? []).find(o => o['order-id'] === (metadata['default-sort-order-id'] ?? 0))
   for (const field of sortOrder?.fields ?? []) {
-    const sourceId = field['source-id']
+    // v3 metadata may name a single source as `source-ids: [id]`.
+    const sourceId = field['source-id'] ?? field['source-ids']?.[0]
     const name = sourceId === undefined ? undefined : nameById.get(sourceId)
     if (name !== undefined && preservesOrder(field.transform)) columns[name] = sortMode
   }
@@ -106,7 +107,8 @@ export function resolveMetricsConfig(metadata, schema) {
 
   const spec = (metadata['partition-specs'] ?? []).find(s => s['spec-id'] === metadata['default-spec-id'])
   for (const field of spec?.fields ?? []) {
-    const sourceId = field['source-id']
+    // v3 metadata may name a single source as `source-ids: [id]`.
+    const sourceId = field['source-id'] ?? field['source-ids']?.[0]
     const name = sourceId === undefined ? undefined : nameById.get(sourceId)
     if (name !== undefined && preservesOrder(field.transform)) columns[name] = { kind: 'full' }
   }

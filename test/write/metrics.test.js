@@ -162,6 +162,24 @@ describe('resolveMetricsConfig', () => {
     expect(resolveMetricsConfig(metadata, schema).columns.repo).toEqual({ kind: 'truncate', length: 32 })
   })
 
+  it('resolves sort and partition sources given as source-ids', () => {
+    /** @type {TableMetadata} */
+    const metadata = {
+      ...metadataWith({ 'write.metadata.metrics.default': 'counts' }),
+      'default-sort-order-id': 1,
+      'sort-orders': [{ 'order-id': 1, fields: [
+        { transform: 'identity', 'source-ids': [2], direction: 'asc', 'null-order': 'nulls-last' },
+      ] }],
+      'default-spec-id': 0,
+      'partition-specs': [{ 'spec-id': 0, fields: [
+        { 'source-ids': [3], 'field-id': 1000, name: 'note', transform: 'identity' },
+      ] }],
+    }
+    const metrics = resolveMetricsConfig(metadata, schema)
+    expect(metrics.columns.repo).toEqual(truncate16)
+    expect(metrics.columns.note).toEqual({ kind: 'full' })
+  })
+
   it('forces full on order-preserving partition source columns', () => {
     /** @type {TableMetadata} */
     const metadata = {
