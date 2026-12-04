@@ -134,8 +134,8 @@ function preservesOrder(transform) {
  * metrics properties ask for, or undefined when no property asks for one.
  *
  * The Parquet writer has one length for the whole file and applies it only to
- * string and binary bounds, so only those columns of the current schema
- * count: `full` on an integer column must not lift the limit for an
+ * string and binary bounds, so only those leaf columns of the current schema
+ * count, nested ones included by their dotted names: `full` on an integer column must not lift the limit for an
  * unrelated text column. Each column takes its own property, else the
  * configured default. `full` is Infinity. Iceberg counts a string's
  * `truncate(N)` in code points and the writer counts bytes, so a string's N
@@ -153,10 +153,9 @@ export function configuredMetricsLength(metadata) {
   const configuredDefault = parseMetricsMode(properties[METRICS_DEFAULT])
   /** @type {number | undefined} */
   let longest
-  for (const field of schema.fields) {
-    const type = typeName(field.type)
+  for (const { name, type } of leafColumns(schema.fields, '')) {
     if (type !== 'string' && type !== 'binary') continue
-    const key = METRICS_COLUMN + field.name
+    const key = METRICS_COLUMN + name
     const mode = (Object.hasOwn(properties, key) ? parseMetricsMode(properties[key]) : undefined) ?? configuredDefault
     const length = mode?.kind === 'full' ? Infinity
       : mode?.kind !== 'truncate' ? undefined
@@ -164,6 +163,39 @@ export function configuredMetricsLength(metadata) {
     if (length !== undefined && (longest === undefined || length > longest)) longest = length
   }
   return longest
+}
+
+/**
+ * The primitive leaf columns of a struct, named as Iceberg names them: a
+ * struct field is `parent.child`, a list element `parent.element`, and a map
+ * key and value `parent.key` and `parent.value`. Parquet keeps statistics for
+ * each of these leaves.
+ *
+ * @param {Field[]} fields
+ * @param {string} prefix
+ * @returns {{ name: string, type: string }[]}
+ */
+function leafColumns(fields, prefix) {
+  /** @type {{ name: string, type: string }[]} */
+  const leaves = []
+  /**
+   * @param {string} name
+   * @param {IcebergType} type
+   */
+  function visit(name, type) {
+    if (typeof type === 'string') {
+      leaves.push({ name, type })
+    } else if (type.type === 'struct') {
+      leaves.push(...leafColumns(type.fields, `${name}.`))
+    } else if (type.type === 'list') {
+      visit(`${name}.element`, type.element)
+    } else {
+      visit(`${name}.key`, type.key)
+      visit(`${name}.value`, type.value)
+    }
+  }
+  for (const field of fields) visit(prefix + field.name, field.type)
+  return leaves
 }
 
 /**

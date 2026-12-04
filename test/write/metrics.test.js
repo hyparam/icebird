@@ -384,6 +384,42 @@ describe('resolveDataFileParquetOptions', () => {
     expect(configuredMetricsLength(metadataWith({ 'write.metadata.metrics.default': 'truncate(10)' }))).toBe(40)
   })
 
+  it('sizes from nested string leaves by their dotted names', () => {
+    /** @type {Schema} */
+    const nested = {
+      type: 'struct',
+      'schema-id': 0,
+      fields: [
+        { id: 1, name: 'id', required: true, type: 'long' },
+        { id: 2, name: 'customer', required: false, type: {
+          type: 'struct',
+          'schema-id': 0,
+          fields: [
+            { id: 3, name: 'email', required: false, type: 'string' },
+            { id: 4, name: 'age', required: false, type: 'int' },
+          ],
+        } },
+        { id: 5, name: 'tags', required: false, type: { type: 'list', 'element-id': 6, 'element-required': false, element: 'string' } },
+        { id: 7, name: 'attrs', required: false, type: {
+          type: 'map', 'key-id': 8, key: 'string', 'value-id': 9, 'value-required': false, value: 'binary',
+        } },
+      ],
+    }
+    /**
+     * @param {Record<string, string>} properties
+     * @returns {number | undefined}
+     */
+    function lengthFor(properties) {
+      return configuredMetricsLength({ ...metadataWith(properties), schemas: [nested] })
+    }
+    expect(lengthFor({ 'write.metadata.metrics.column.customer.email': 'full' })).toBe(Infinity)
+    expect(lengthFor({ 'write.metadata.metrics.column.customer.age': 'full' })).toBeUndefined()
+    expect(lengthFor({ 'write.metadata.metrics.column.customer': 'full' })).toBeUndefined()
+    expect(lengthFor({ 'write.metadata.metrics.column.tags.element': 'truncate(5)' })).toBe(20)
+    expect(lengthFor({ 'write.metadata.metrics.column.attrs.key': 'truncate(3)' })).toBe(12)
+    expect(lengthFor({ 'write.metadata.metrics.column.attrs.value': 'truncate(3)' })).toBe(3)
+  })
+
   it('lets a column property lower one column below the default', () => {
     expect(configuredMetricsLength(metadataWith({
       'write.metadata.metrics.default': 'full',
