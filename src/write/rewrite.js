@@ -13,8 +13,8 @@ import {
   currentSnapshot,
   loadPriorManifests,
 } from './snapshot.js'
-import { computeColumnStats } from './stats.js'
-import { checkWriteFormat, newSnapshotId, resolveParquetOptions } from './stage.js'
+import { computeColumnStats, resolveMetricsConfig } from './stats.js'
+import { checkWriteFormat, newSnapshotId, resolveDataFileParquetOptions } from './stage.js'
 
 /**
  * @import {Manifest, ManifestEntry, ParquetOptions, Resolver, Schema, Snapshot, StagedUpdate, TableMetadata} from '../../src/types.js'
@@ -115,7 +115,8 @@ export async function icebergStageRewrite({
   const appliedSortOrderId = comparator ? orderId : 0
 
   checkWriteFormat(metadata.properties?.['write.format.default'])
-  const writeOptions = resolveParquetOptions(metadata, parquetOptions)
+  const writeOptions = resolveDataFileParquetOptions(metadata, parquetOptions)
+  const metrics = resolveMetricsConfig(metadata, schema)
 
   // Manifest records (for the list rewrite) and their decoded entries (for
   // victim/survivor partitioning), zipped by path. `icebergManifests` also
@@ -244,7 +245,7 @@ export async function icebergStageRewrite({
       const dataPath = `${tableUrl}/data/${uuid4()}.parquet`
       const dataWriter = writerFn(dataPath)
       await writeParquet({ writer: dataWriter, schema: writeSchema, records: chunk, parquetOptions: writeOptions })
-      const stats = computeColumnStats(chunk, schema)
+      const stats = computeColumnStats(chunk, schema, metrics)
       writtenDataFiles.push({
         partition: group.partition,
         dataFile: {

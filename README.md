@@ -268,7 +268,7 @@ await icebergAppend({
 })
 ```
 
-Icebird supplies the output writer, schema, column data, and `iceberg.schema` footer metadata. Compression defaults to the table's `write.parquet.compression-codec` property; set `parquetOptions.codec` to override it for one operation. The installed Hyparquet Writer controls which options and values work.
+Icebird supplies the output writer, schema, column data, and `iceberg.schema` footer metadata. Compression defaults to the table's `write.parquet.compression-codec` property; set `parquetOptions.codec` to override it for one operation. Manifest column metrics follow the table's `write.metadata.metrics.*` properties. The installed Hyparquet Writer controls which options and values work.
 
 If the table is created with a `sortOrder`, `icebergAppend` orders the rows in each written file by that order (tightening per-file column bounds for scan pruning). `icebergRewrite` compacts the current snapshot — reading every live row (deletes applied), sorting globally, and rewriting into consolidated, non-overlapping files via a `replace` snapshot (v2 tables):
 

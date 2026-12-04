@@ -27,6 +27,20 @@ export interface ParquetOptions extends ParquetOverrides<'writer' | 'schema' | '
   column?: (field: Readonly<Field>) => ParquetOverrides<'name' | 'data' | 'type' | 'nullable'> | undefined
 }
 
+/**
+ * How much a column reports in manifest metrics, per the Iceberg
+ * `write.metadata.metrics.*` table properties.
+ */
+export type MetricsMode =
+  | { kind: 'none' | 'counts' | 'full' }
+  | { kind: 'truncate', length: number }
+
+export interface MetricsConfig {
+  default: MetricsMode
+  /** Per-column overrides, keyed by column name. */
+  columns: Record<string, MetricsMode>
+}
+
 /** Catalogs */
 export interface RestCatalogContext {
   type: 'rest'
