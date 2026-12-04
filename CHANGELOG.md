@@ -1,5 +1,8 @@
 # Icebird Changelog
 
+## [Unreleased]
+ - Honor `write.metadata.metrics.default` and `write.metadata.metrics.column.<name>` when writing manifest bounds and Parquet statistics
+
 ## [0.10.0]
  - Add `parquetOptions` to append, upsert, rewrite, and delete
  - Breaking: remove the `codec` option from `writeParquet`, `writePositionDeleteFile`, and `writePositionDeletes`; pass `parquetOptions.codec` instead

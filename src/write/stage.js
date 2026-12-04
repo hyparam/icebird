@@ -11,7 +11,7 @@ import {
   currentSnapshot,
   normalizeCurrentSnapshotId,
 } from './snapshot.js'
-import { computeColumnStats } from './stats.js'
+import { computeColumnStats, longestMetricsBound, resolveMetricsConfig } from './stats.js'
 
 /**
  * @import {CompressionCodec} from 'hyparquet'
@@ -78,6 +78,7 @@ export async function prepareAppend({ tableUrl, metadata, records, resolver, sor
   const manifestUuid = uuid4()
   checkWriteFormat(metadata.properties?.['write.format.default'])
   const writeOptions = resolveParquetOptions(metadata, parquetOptions)
+  const metrics = resolveMetricsConfig(metadata)
 
   // Resolve the sort order to apply (table default unless overridden). An
   // empty order yields no comparator and leaves records in input order.
@@ -99,7 +100,7 @@ export async function prepareAppend({ tableUrl, metadata, records, resolver, sor
     const dataPath = `${tableUrl}/data/${uuid4()}.parquet`
     const dataWriter = writerFn(dataPath)
     await writeParquet({ writer: dataWriter, schema, records: sortedRecords, parquetOptions: writeOptions })
-    const stats = computeColumnStats(sortedRecords, schema)
+    const stats = computeColumnStats(sortedRecords, schema, metrics)
     return {
       partition: group.partition,
       records: sortedRecords,
@@ -462,8 +463,13 @@ export function checkWriteFormat(value) {
 
 /**
  * Resolve the Parquet writer options for a table: the caller's options with
- * `codec` filled in from `write.parquet.compression-codec` when the caller
- * did not choose one.
+ * `codec` filled in from `write.parquet.compression-codec`, and
+ * `statisticsTruncateLength` filled in from the table's
+ * `write.metadata.metrics.*` properties, when the caller did not choose them.
+ *
+ * The Parquet writer has one truncation length for the whole file, so it
+ * takes the longest bound any column keeps: Parquet statistics are then never
+ * shorter than the manifest bounds for the same column.
  *
  * @param {TableMetadata} metadata
  * @param {ParquetOptions} [parquetOptions]
@@ -472,7 +478,14 @@ export function checkWriteFormat(value) {
 export function resolveParquetOptions(metadata, parquetOptions) {
   const codec = parquetOptions?.codec ??
     resolveParquetCodec(metadata.properties?.['write.parquet.compression-codec'])
-  return { ...parquetOptions, codec }
+  const metrics = resolveMetricsConfig(metadata)
+  const statisticsTruncateLength = parquetOptions?.statisticsTruncateLength ??
+    (metrics ? longestMetricsBound(metrics) : undefined)
+  return {
+    ...parquetOptions,
+    codec,
+    ...statisticsTruncateLength !== undefined ? { statisticsTruncateLength } : {},
+  }
 }
 
 /**

@@ -4,7 +4,7 @@ import { writeComparator } from '../compare.js'
 import { serializeValue } from './serde.js'
 
 /**
- * @import {FieldSummary, IcebergType, Schema} from '../../src/types.js'
+ * @import {FieldSummary, IcebergType, MetricsConfig, MetricsMode, Schema, TableMetadata} from '../../src/types.js'
  */
 
 // Iceberg's default `write.metadata.metrics.default` is `truncate(16)`.
@@ -13,6 +13,75 @@ import { serializeValue } from './serde.js'
 // upper bounds increment the prefix so the truncated value still bounds
 // the column from above.
 const TRUNCATE_LIMIT = 16
+
+const METRICS_DEFAULT = 'write.metadata.metrics.default'
+const METRICS_COLUMN = 'write.metadata.metrics.column.'
+
+/**
+ * Parse an Iceberg metrics mode: `none`, `counts`, `truncate(N)` or `full`.
+ *
+ * @param {string} value
+ * @param {string} property - property name, for the error message
+ * @returns {MetricsMode}
+ */
+export function parseMetricsMode(value, property) {
+  const text = value.trim().toLowerCase()
+  if (text === 'none' || text === 'counts' || text === 'full') return { kind: text }
+  const match = /^truncate\((\d+)\)$/.exec(text)
+  const length = match ? Number(match[1]) : 0
+  if (!Number.isSafeInteger(length) || length < 1) {
+    throw new Error(`invalid ${property}: ${value}`)
+  }
+  return { kind: 'truncate', length }
+}
+
+/**
+ * Resolve the table's column metrics modes from the standard
+ * `write.metadata.metrics.default` and `write.metadata.metrics.column.<name>`
+ * properties. Returns undefined when the table sets neither, so callers keep
+ * the `truncate(16)` default.
+ *
+ * @param {TableMetadata} metadata
+ * @returns {MetricsConfig | undefined}
+ */
+export function resolveMetricsConfig(metadata) {
+  const properties = metadata.properties ?? {}
+  /** @type {MetricsMode | undefined} */
+  let defaultMode
+  /** @type {Record<string, MetricsMode>} */
+  const columns = {}
+  let any = false
+  for (const [key, value] of Object.entries(properties)) {
+    if (key === METRICS_DEFAULT) {
+      defaultMode = parseMetricsMode(value, key)
+      any = true
+    } else if (key.startsWith(METRICS_COLUMN)) {
+      columns[key.slice(METRICS_COLUMN.length)] = parseMetricsMode(value, key)
+      any = true
+    }
+  }
+  if (!any) return undefined
+  return { default: defaultMode ?? { kind: 'truncate', length: TRUNCATE_LIMIT }, columns }
+}
+
+/**
+ * The longest string or binary bound any column of the table keeps, in
+ * truncation units, or undefined when no column keeps bounds. `full` is
+ * Infinity. Used to keep Parquet statistics at least as long as the
+ * manifest bounds.
+ *
+ * @param {MetricsConfig} metrics
+ * @returns {number | undefined}
+ */
+export function longestMetricsBound(metrics) {
+  /** @type {number | undefined} */
+  let longest
+  for (const mode of [metrics.default, ...Object.values(metrics.columns)]) {
+    const length = mode.kind === 'full' ? Infinity : mode.kind === 'truncate' ? mode.length : undefined
+    if (length !== undefined && (longest === undefined || length > longest)) longest = length
+  }
+  return longest
+}
 
 /**
  * Compute per-column statistics for a batch of records.
@@ -23,8 +92,14 @@ const TRUNCATE_LIMIT = 16
  * single-value serialization spec; columns whose type lacks a serializer
  * are omitted from the bounds maps.
  *
+ * `metrics` selects what each column reports, as resolved by
+ * `resolveMetricsConfig`: `none` omits the column, `counts` omits its bounds,
+ * `truncate(N)` truncates string and binary bounds to N units, and `full`
+ * keeps them whole. Without it every column uses `truncate(16)`.
+ *
  * @param {Record<string, any>[]} records
  * @param {Schema} schema
+ * @param {MetricsConfig} [metrics]
  * @returns {{
  *   value_counts: Record<number, bigint>,
  *   null_value_counts: Record<number, bigint>,
@@ -33,7 +108,7 @@ const TRUNCATE_LIMIT = 16
  *   upper_bounds: Record<number, Uint8Array>,
  * }}
  */
-export function computeColumnStats(records, schema) {
+export function computeColumnStats(records, schema, metrics) {
   /** @type {Record<number, bigint>} */
   const value_counts = {}
   /** @type {Record<number, bigint>} */
@@ -53,12 +128,18 @@ export function computeColumnStats(records, schema) {
     // (which Spark/pyiceberg never write).
     if (type === 'list' || type === 'map' || type === 'struct') continue
 
+    const mode = metrics?.columns[field.name] ?? metrics?.default
+    if (mode?.kind === 'none') continue
+    const limit = mode?.kind === 'full' ? Infinity : mode?.kind === 'truncate' ? mode.length : TRUNCATE_LIMIT
+
     if (isGeoType(type)) {
       const { value_count, null_count, lower, upper } = computeGeoBounds(records, field)
       value_counts[field.id] = value_count
       null_value_counts[field.id] = null_count
-      if (lower) lower_bounds[field.id] = lower
-      if (upper) upper_bounds[field.id] = upper
+      if (mode?.kind !== 'counts') {
+        if (lower) lower_bounds[field.id] = lower
+        if (upper) upper_bounds[field.id] = upper
+      }
       continue
     }
 
@@ -67,7 +148,7 @@ export function computeColumnStats(records, schema) {
     let min
     let max
     const isFloat = type === 'float' || type === 'double'
-    const trackBounds = hasComparableBounds(field.type)
+    const trackBounds = mode?.kind !== 'counts' && hasComparableBounds(field.type)
     const cmp = trackBounds ? writeComparator(field.type) : undefined
     const writeDefault = field['write-default']
     for (const record of records) {
@@ -92,11 +173,11 @@ export function computeColumnStats(records, schema) {
     null_value_counts[field.id] = nulls
     if (isFloat) nan_value_counts[field.id] = nans
     if (min !== undefined) {
-      const lo = serializeValue(truncateLower(min, field.type), field.type)
+      const lo = serializeValue(truncateLower(min, field.type, limit), field.type)
       if (lo) lower_bounds[field.id] = lo
     }
     if (max !== undefined) {
-      const truncated = truncateUpper(max, field.type)
+      const truncated = truncateUpper(max, field.type, limit)
       if (truncated !== undefined) {
         const hi = serializeValue(truncated, field.type)
         if (hi) upper_bounds[field.id] = hi
@@ -176,18 +257,19 @@ export function computeFieldSummary(values, type) {
  *
  * @param {any} value
  * @param {IcebergType} type
+ * @param {number} [limit] - units to keep, Infinity for the whole value
  * @returns {any}
  */
-function truncateLower(value, type) {
+function truncateLower(value, type, limit = TRUNCATE_LIMIT) {
   const name = typeName(type)
   if (name === 'string' && typeof value === 'string') {
     const cps = Array.from(value)
-    if (cps.length <= TRUNCATE_LIMIT) return value
-    return cps.slice(0, TRUNCATE_LIMIT).join('')
+    if (cps.length <= limit) return value
+    return cps.slice(0, limit).join('')
   }
   if ((name === 'binary' || name.startsWith('fixed[')) && value instanceof Uint8Array) {
-    if (value.length <= TRUNCATE_LIMIT) return value
-    return value.slice(0, TRUNCATE_LIMIT)
+    if (value.length <= limit) return value
+    return value.slice(0, limit)
   }
   return value
 }
@@ -200,14 +282,15 @@ function truncateLower(value, type) {
  *
  * @param {any} value
  * @param {IcebergType} type
+ * @param {number} [limit] - units to keep, Infinity for the whole value
  * @returns {any}
  */
-function truncateUpper(value, type) {
+function truncateUpper(value, type, limit = TRUNCATE_LIMIT) {
   const name = typeName(type)
   if (name === 'string' && typeof value === 'string') {
     const cps = Array.from(value)
-    if (cps.length <= TRUNCATE_LIMIT) return value
-    const prefix = cps.slice(0, TRUNCATE_LIMIT)
+    if (cps.length <= limit) return value
+    const prefix = cps.slice(0, limit)
     while (prefix.length > 0) {
       const cp = /** @type {number} */ (prefix[prefix.length - 1].codePointAt(0))
       // Skip the UTF-16 surrogate range when incrementing.
@@ -221,8 +304,8 @@ function truncateUpper(value, type) {
     return undefined
   }
   if ((name === 'binary' || name.startsWith('fixed[')) && value instanceof Uint8Array) {
-    if (value.length <= TRUNCATE_LIMIT) return value
-    const prefix = value.slice(0, TRUNCATE_LIMIT)
+    if (value.length <= limit) return value
+    const prefix = value.slice(0, limit)
     for (let i = prefix.length - 1; i >= 0; i--) {
       if (prefix[i] < 0xFF) {
         const out = prefix.slice(0, i + 1)
