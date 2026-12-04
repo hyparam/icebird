@@ -77,7 +77,7 @@ export async function prepareAppend({ tableUrl, metadata, records, resolver, sor
   const snapshotId = newSnapshotId(metadata)
   const manifestUuid = uuid4()
   checkWriteFormat(metadata.properties?.['write.format.default'])
-  const writeOptions = resolveParquetOptions(metadata, parquetOptions)
+  const writeOptions = resolveDataFileParquetOptions(metadata, parquetOptions)
   const metrics = resolveMetricsConfig(metadata, schema)
 
   // Resolve the sort order to apply (table default unless overridden). An
@@ -463,13 +463,9 @@ export function checkWriteFormat(value) {
 
 /**
  * Resolve the Parquet writer options for a table: the caller's options with
- * `codec` filled in from `write.parquet.compression-codec`, and
- * `statisticsTruncateLength` filled in from the table's
- * `write.metadata.metrics.*` properties, when the caller did not choose them.
- *
- * The Parquet writer has one truncation length for the whole file, so it
- * takes the longest bound the properties ask for: Parquet statistics are then
- * never shorter than a configured manifest bound.
+ * `codec` filled in from `write.parquet.compression-codec` when the caller
+ * did not choose one. These apply to every Parquet file of the table,
+ * including position-delete files.
  *
  * @param {TableMetadata} metadata
  * @param {ParquetOptions} [parquetOptions]
@@ -478,13 +474,29 @@ export function checkWriteFormat(value) {
 export function resolveParquetOptions(metadata, parquetOptions) {
   const codec = parquetOptions?.codec ??
     resolveParquetCodec(metadata.properties?.['write.parquet.compression-codec'])
+  return { ...parquetOptions, codec }
+}
+
+/**
+ * Resolve the Parquet writer options for a data file: `resolveParquetOptions`
+ * plus `statisticsTruncateLength` filled in from the table's
+ * `write.metadata.metrics.*` properties when the caller did not choose it.
+ *
+ * The Parquet writer has one truncation length for the whole file, so it
+ * takes the longest bound the properties ask for: Parquet statistics are then
+ * never shorter than a configured manifest bound. Those properties describe
+ * the table's data columns, so they are not applied to position-delete
+ * files, whose only string column is `file_path`.
+ *
+ * @param {TableMetadata} metadata
+ * @param {ParquetOptions} [parquetOptions]
+ * @returns {ParquetOptions}
+ */
+export function resolveDataFileParquetOptions(metadata, parquetOptions) {
+  const options = resolveParquetOptions(metadata, parquetOptions)
   const statisticsTruncateLength = parquetOptions?.statisticsTruncateLength ??
     configuredMetricsLength(metadata)
-  return {
-    ...parquetOptions,
-    codec,
-    ...statisticsTruncateLength !== undefined ? { statisticsTruncateLength } : {},
-  }
+  return statisticsTruncateLength === undefined ? options : { ...options, statisticsTruncateLength }
 }
 
 /**

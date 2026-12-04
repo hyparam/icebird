@@ -5,9 +5,9 @@ import { fileCatalog } from '../../src/catalog/file.js'
 import { icebergManifests, splitManifestEntries } from '../../src/manifest.js'
 import { icebergMetadata } from '../../src/metadata.js'
 import { icebergQuery } from '../../src/sql/icebergQuery.js'
-import { resolveParquetOptions } from '../../src/write/stage.js'
+import { resolveDataFileParquetOptions, resolveParquetOptions } from '../../src/write/stage.js'
 import { computeColumnStats, configuredMetricsLength, parseMetricsMode, resolveMetricsConfig } from '../../src/write/stats.js'
-import { icebergAppend, icebergCreateTable } from '../../src/write/write.js'
+import { icebergAppend, icebergCreateTable, icebergDelete } from '../../src/write/write.js'
 import { memResolver } from '../helpers.js'
 
 /**
@@ -339,17 +339,17 @@ describe('computeColumnStats bounds safety', () => {
   })
 })
 
-describe('resolveParquetOptions with metrics', () => {
+describe('resolveDataFileParquetOptions', () => {
   it('leaves statisticsTruncateLength unset without a metrics property', () => {
-    expect('statisticsTruncateLength' in resolveParquetOptions(metadataWith())).toBe(false)
+    expect('statisticsTruncateLength' in resolveDataFileParquetOptions(metadataWith())).toBe(false)
   })
 
   it('uses the longest bound the properties ask for', () => {
     // Iceberg counts code points, the Parquet writer counts bytes: 4 per code point.
-    expect(resolveParquetOptions(metadataWith({
+    expect(resolveDataFileParquetOptions(metadataWith({
       'write.metadata.metrics.column.repo': 'truncate(64)',
     })).statisticsTruncateLength).toBe(256)
-    expect(resolveParquetOptions(metadataWith({
+    expect(resolveDataFileParquetOptions(metadataWith({
       'write.metadata.metrics.default': 'truncate(8)',
       'write.metadata.metrics.column.repo': 'full',
     })).statisticsTruncateLength).toBe(Infinity)
@@ -361,10 +361,10 @@ describe('resolveParquetOptions with metrics', () => {
 
   it('sizes from string and binary columns only', () => {
     // `full` on the integer id must not lift the limit for the text columns.
-    expect('statisticsTruncateLength' in resolveParquetOptions(metadataWith({
+    expect('statisticsTruncateLength' in resolveDataFileParquetOptions(metadataWith({
       'write.metadata.metrics.column.id': 'full',
     }))).toBe(false)
-    expect(resolveParquetOptions(metadataWith({
+    expect(resolveDataFileParquetOptions(metadataWith({
       'write.metadata.metrics.column.id': 'full',
       'write.metadata.metrics.column.repo': 'truncate(8)',
     })).statisticsTruncateLength).toBe(32)
@@ -401,11 +401,17 @@ describe('resolveParquetOptions with metrics', () => {
         { 'source-id': 2, 'field-id': 1000, name: 'repo', transform: 'identity' },
       ] }],
     }
+    expect('statisticsTruncateLength' in resolveDataFileParquetOptions(metadata)).toBe(false)
+  })
+
+  it('leaves position-delete options alone', () => {
+    const metadata = metadataWith({ 'write.metadata.metrics.column.repo': 'truncate(1)' })
     expect('statisticsTruncateLength' in resolveParquetOptions(metadata)).toBe(false)
+    expect(resolveParquetOptions(metadata, { statisticsTruncateLength: 128 }).statisticsTruncateLength).toBe(128)
   })
 
   it('keeps the caller\'s choice', () => {
-    expect(resolveParquetOptions(
+    expect(resolveDataFileParquetOptions(
       metadataWith({ 'write.metadata.metrics.default': 'full' }),
       { statisticsTruncateLength: 32 }
     ).statisticsTruncateLength).toBe(32)
@@ -498,6 +504,28 @@ describe('longer bounds prune string equality', () => {
     const parquet = await parquetMetadataAsync(await resolver.reader(dataEntries[0].data_file.file_path))
     const column = parquet.row_groups[0].columns.find(c => c.meta_data?.path_in_schema[0] === 'repo')
     expect(column?.meta_data?.statistics?.min_value).toBe(four)
+  })
+
+  it('does not apply a data column\'s truncation to position-delete files', async () => {
+    const tableUrl = 'http://test/metrics-deletes'
+    const { resolver } = memResolver()
+    const catalog = fileCatalog({ resolver })
+    await icebergCreateTable({ catalog, tableUrl, schema, properties: { 'write.metadata.metrics.column.repo': 'truncate(1)' } })
+    await icebergAppend({ catalog, tableUrl, records: [{ id: 1n, repo: HYPAWARE, note: 'x' }, { id: 2n, repo: SERVER, note: 'y' }] })
+    let metadata = await icebergMetadata({ tableUrl, resolver })
+    const dataPath = splitManifestEntries(await icebergManifests({ metadata, resolver })).dataEntries[0].data_file.file_path
+    await icebergDelete({ catalog, tableUrl, deletes: [{ file_path: dataPath, pos: 0 }], mode: 'parquet' })
+
+    metadata = await icebergMetadata({ tableUrl, resolver })
+    const { dataEntries, deleteEntries } = splitManifestEntries(await icebergManifests({ metadata, resolver }))
+    // The data file's statistics follow the property: one code point, four bytes.
+    const dataParquet = await parquetMetadataAsync(await resolver.reader(dataEntries[0].data_file.file_path))
+    const repo = dataParquet.row_groups[0].columns.find(c => c.meta_data?.path_in_schema[0] === 'repo')
+    expect(repo?.meta_data?.statistics?.min_value).toBe('http')
+    // The delete file keeps the writer's default, 16 bytes of the path.
+    const deleteParquet = await parquetMetadataAsync(await resolver.reader(deleteEntries[0].data_file.file_path))
+    const path = deleteParquet.row_groups[0].columns.find(c => c.meta_data?.path_in_schema[0] === 'file_path')
+    expect(path?.meta_data?.statistics?.min_value).toBe(dataPath.slice(0, 16))
   })
 
   it('writes the longer bounds to the manifest and to parquet statistics', async () => {

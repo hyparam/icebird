@@ -14,7 +14,7 @@ import {
   loadPriorManifests,
 } from './snapshot.js'
 import { computeColumnStats, resolveMetricsConfig } from './stats.js'
-import { checkWriteFormat, newSnapshotId, resolveParquetOptions } from './stage.js'
+import { checkWriteFormat, newSnapshotId, resolveDataFileParquetOptions } from './stage.js'
 
 /**
  * @import {Manifest, ManifestEntry, ParquetOptions, Resolver, Schema, Snapshot, StagedUpdate, TableMetadata} from '../../src/types.js'
@@ -115,7 +115,7 @@ export async function icebergStageRewrite({
   const appliedSortOrderId = comparator ? orderId : 0
 
   checkWriteFormat(metadata.properties?.['write.format.default'])
-  const writeOptions = resolveParquetOptions(metadata, parquetOptions)
+  const writeOptions = resolveDataFileParquetOptions(metadata, parquetOptions)
   const metrics = resolveMetricsConfig(metadata, schema)
 
   // Manifest records (for the list rewrite) and their decoded entries (for
