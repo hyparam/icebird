@@ -1,8 +1,8 @@
 # Icebird Changelog
 
-## [Unreleased]
+## [0.10.1]
  - Honor `write.metadata.metrics.default`, `write.metadata.metrics.column.<name>`, and `write.metadata.metrics.max-inferred-column-defaults` when writing manifest bounds and Parquet statistics
- - Tables with more than 100 columns and no metrics default now report metrics for the first 100 columns only, and partition source columns report full bounds, as in Iceberg's Java implementation
+ - Tables with more than 100 columns and no metrics default now report metrics for the first 100 columns only, and partition source columns report full bounds
 
 ## [0.10.0]
  - Add `parquetOptions` to append, upsert, rewrite, and delete
