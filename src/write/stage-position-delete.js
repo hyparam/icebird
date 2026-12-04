@@ -47,7 +47,7 @@ import {
  * @param {TableMetadata} options.metadata
  * @param {{file_path: string, pos: bigint|number}[]} options.deletes
  * @param {Resolver} options.resolver - Resolver with a writer method.
- * @param {ParquetOptions} [options.parquetOptions] - file-level writer options; `column` is ignored
+ * @param {ParquetOptions} [options.parquetOptions] - file and position-delete column options
  * @returns {Promise<StagedUpdate>}
  */
 export async function icebergStagePositionDelete({ tableUrl, metadata, deletes, resolver, parquetOptions }) {
@@ -132,7 +132,7 @@ export async function icebergStagePositionDelete({ tableUrl, metadata, deletes, 
  * @param {bigint} options.snapshotId
  * @param {bigint} options.sequenceNumber
  * @param {string} options.manifestUuid
- * @param {ParquetOptions} [options.parquetOptions] - file-level writer options; `column` is ignored
+ * @param {ParquetOptions} [options.parquetOptions] - file and position-delete column options
  * @returns {Promise<{deleteFiles: DataFile[], newManifests: Manifest[], partitionKeys: string[], writtenFiles: string[]}>}
  */
 export async function writePositionDeletes({

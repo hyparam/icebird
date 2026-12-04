@@ -24,6 +24,30 @@ describe('writePositionDeleteFile', () => {
     ])
   })
 
+  it('can turn off offsets when the default would index only the multi-page column', async () => {
+    const deletes = Array.from({ length: 40 }, (_, i) => ({
+      file_path: `s3://test/${i}/${'a'.repeat(100)}.parquet`,
+      pos: 0n,
+    }))
+    const defaultWriter = new ByteWriter()
+    await writePositionDeleteFile({ writer: defaultWriter, deletes, parquetOptions: { pageSize: 500 } })
+    const defaultColumns = parquetMetadata(defaultWriter.getBuffer()).row_groups[0].columns
+    expect(defaultColumns.map(column => Boolean(column.offset_index_length))).toEqual([true, false])
+
+    const writer = new ByteWriter()
+    await writePositionDeleteFile({
+      writer, deletes, parquetOptions: { pageSize: 500, positionDeleteColumnOptions: { offsetIndex: false } },
+    })
+    const file = writer.getBuffer()
+    const { columns } = parquetMetadata(file).row_groups[0]
+    for (const column of columns) {
+      expect(column.offset_index_offset).toBeUndefined()
+      expect(column.column_index_offset).toBeUndefined()
+    }
+    const defaultRows = await parquetReadObjects({ file: defaultWriter.getBuffer(), compressors })
+    expect(await parquetReadObjects({ file, compressors })).toEqual(defaultRows)
+  })
+
   it('does not mutate the input array', async () => {
     const writer = new ByteWriter()
     const input = deletes.slice()

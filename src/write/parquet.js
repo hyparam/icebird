@@ -23,6 +23,7 @@ import { decimalRequiredBytes, parseDecimalType } from './conversions.js'
  */
 export function writeParquet({ writer, schema, records, parquetOptions }) {
   const { column, ...fileOptions } = parquetOptions ?? {}
+  delete fileOptions.positionDeleteColumnOptions
   /** @type {ColumnSource[]} */
   const columnData = []
   /** @type {SchemaElement[]} */

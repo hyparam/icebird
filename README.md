@@ -256,7 +256,7 @@ await icebergUpdateSchema({
 })
 ```
 
-Pass `parquetOptions` to append, upsert, rewrite, or delete to configure the Parquet files that operation writes. Transaction append and delete accept the same option. File options go to Hyparquet Writer. The optional `column` callback receives the Iceberg field and returns writer options for that column. Parquet position-delete files get the file options but not the `column` callback, which only ever sees table fields. Iceberg v3 deletion vectors use Puffin and have no Parquet options.
+Pass `parquetOptions` to append, upsert, rewrite, or delete to configure the Parquet files that operation writes. Transaction append and delete accept the same option. File options go to Hyparquet Writer. The optional `column` callback receives the Iceberg field and returns writer options for that column. Parquet position-delete files get the file options and the optional `positionDeleteColumnOptions` object, applied to both reserved columns. The `column` callback only sees table fields. Iceberg v3 deletion vectors use Puffin and have no Parquet options.
 
 ```javascript
 await icebergAppend({
@@ -267,6 +267,8 @@ await icebergAppend({
   },
 })
 ```
+
+Set `positionDeleteColumnOptions: { offsetIndex: false }` to omit page indexes on position-delete files, or `{ offsetIndex: 'always' }` to write offsets for every chunk. Omitting the option keeps the writer's defaults.
 
 Icebird supplies the output writer, schema, column data, and `iceberg.schema` footer metadata. Compression defaults to the table's `write.parquet.compression-codec` property; set `parquetOptions.codec` to override it for one operation. Manifest column metrics follow the table's `write.metadata.metrics.*` properties. The installed Hyparquet Writer controls which options and values work.
 

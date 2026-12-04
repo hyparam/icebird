@@ -23,8 +23,11 @@ export type Lister = (path: string) => Promise<string[]>
 // Accept options from other writer versions, including values declared in interfaces.
 type ParquetOverrides<Reserved extends string> = Record<string, any> & Partial<Record<Reserved, never>>
 
+type ParquetColumnOptions = ParquetOverrides<'name' | 'data' | 'type' | 'nullable'>
+
 export interface ParquetOptions extends ParquetOverrides<'writer' | 'schema' | 'columnData' | 'kvMetadata'> {
-  column?: (field: Readonly<Field>) => ParquetOverrides<'name' | 'data' | 'type' | 'nullable'> | undefined
+  column?: (field: Readonly<Field>) => ParquetColumnOptions | undefined
+  positionDeleteColumnOptions?: ParquetColumnOptions
 }
 
 /**
