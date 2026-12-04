@@ -4,7 +4,7 @@ import { writeComparator } from '../compare.js'
 import { serializeValue } from './serde.js'
 
 /**
- * @import {FieldSummary, IcebergType, MetricsConfig, MetricsMode, Schema, TableMetadata} from '../../src/types.js'
+ * @import {Field, FieldSummary, IcebergType, MetricsConfig, MetricsMode, Schema, TableMetadata} from '../../src/types.js'
  */
 
 // Iceberg's default `write.metadata.metrics.default` is `truncate(16)`.
@@ -18,6 +18,7 @@ const METRICS_DEFAULT = 'write.metadata.metrics.default'
 const METRICS_COLUMN = 'write.metadata.metrics.column.'
 const METRICS_MAX_INFERRED = 'write.metadata.metrics.max-inferred-column-defaults'
 const MAX_INFERRED_DEFAULT = 100
+const MAX_UTF8_BYTES = 4
 
 /** @type {MetricsMode} */
 const TRUNCATE_16 = { kind: 'truncate', length: TRUNCATE_LIMIT }
@@ -65,8 +66,9 @@ export function resolveMetricsConfig(metadata, schema) {
   const parsedMax = Number.parseInt(properties[METRICS_MAX_INFERRED], 10)
   const maxInferred = Number.isSafeInteger(parsedMax) && parsedMax >= 0 ? parsedMax : MAX_INFERRED_DEFAULT
 
+  // No prototype, so a column named `constructor` or `__proto__` is a plain key.
   /** @type {Record<string, MetricsMode>} */
-  const columns = {}
+  const columns = Object.create(null)
   /** @type {Map<number, string>} */
   const nameById = new Map()
   let inferred = 0
@@ -119,11 +121,13 @@ function preservesOrder(transform) {
 }
 
 /**
- * The longest string or binary bound the table's metrics properties ask for,
- * in truncation units, or undefined when no property asks for bounds. `full`
- * is Infinity. Only the configured properties count, not modes inferred from
- * the sort order or partition spec, so a table that sets none keeps the
- * Parquet writer's own default.
+ * The Parquet statistics length, in bytes, that keeps every bound the table's
+ * metrics properties ask for, or undefined when no property asks for bounds.
+ * `full` is Infinity. Iceberg counts a string's `truncate(N)` in code points
+ * and the Parquet writer counts bytes, so N becomes 4N, the most UTF-8 bytes
+ * N code points can take. Only the configured properties count, not modes
+ * inferred from the sort order or partition spec, so a table that sets none
+ * keeps the Parquet writer's own default.
  *
  * @param {TableMetadata} metadata
  * @returns {number | undefined}
@@ -134,7 +138,8 @@ export function configuredMetricsLength(metadata) {
   for (const [key, value] of Object.entries(metadata.properties ?? {})) {
     if (key !== METRICS_DEFAULT && !key.startsWith(METRICS_COLUMN)) continue
     const mode = parseMetricsMode(value)
-    const length = mode?.kind === 'full' ? Infinity : mode?.kind === 'truncate' ? mode.length : undefined
+    const length = mode?.kind === 'full' ? Infinity
+      : mode?.kind === 'truncate' ? mode.length * MAX_UTF8_BYTES : undefined
     if (length !== undefined && (longest === undefined || length > longest)) longest = length
   }
   return longest
@@ -185,18 +190,24 @@ export function computeColumnStats(records, schema, metrics) {
     // (which Spark/pyiceberg never write).
     if (type === 'list' || type === 'map' || type === 'struct') continue
 
-    const mode = metrics?.columns[field.name] ?? metrics?.default
+    // An own-property check: a caller's plain object must not answer for an
+    // inherited name such as `constructor`.
+    const mode = metrics && Object.hasOwn(metrics.columns, field.name) ? metrics.columns[field.name] : metrics?.default
     if (mode?.kind === 'none') continue
     const limit = mode?.kind === 'full' ? Infinity : mode?.kind === 'truncate' ? mode.length : TRUNCATE_LIMIT
 
     if (isGeoType(type)) {
+      if (mode?.kind === 'counts') {
+        // Counts need no bounding box: do not walk the geometries.
+        value_counts[field.id] = BigInt(records.length)
+        null_value_counts[field.id] = countNulls(records, field)
+        continue
+      }
       const { value_count, null_count, lower, upper } = computeGeoBounds(records, field)
       value_counts[field.id] = value_count
       null_value_counts[field.id] = null_count
-      if (mode?.kind !== 'counts') {
-        if (lower) lower_bounds[field.id] = lower
-        if (upper) upper_bounds[field.id] = upper
-      }
+      if (lower) lower_bounds[field.id] = lower
+      if (upper) upper_bounds[field.id] = upper
       continue
     }
 
@@ -243,6 +254,23 @@ export function computeColumnStats(records, schema, metrics) {
   }
 
   return { value_counts, null_value_counts, nan_value_counts, lower_bounds, upper_bounds }
+}
+
+/**
+ * Count the records whose value for a field is null, after its write default.
+ *
+ * @param {Record<string, any>[]} records
+ * @param {Field} field
+ * @returns {bigint}
+ */
+function countNulls(records, field) {
+  const writeDefault = field['write-default']
+  let nulls = 0n
+  for (const record of records) {
+    const v = record[field.name]
+    if (v === null || v === undefined && (writeDefault === undefined || writeDefault === null)) nulls++
+  }
+  return nulls
 }
 
 /**
@@ -326,7 +354,7 @@ function truncateLower(value, type, limit = TRUNCATE_LIMIT) {
   }
   if ((name === 'binary' || name.startsWith('fixed[')) && value instanceof Uint8Array) {
     if (value.length <= limit) return value
-    return value.slice(0, limit)
+    return copyPrefix(value, limit)
   }
   return value
 }
@@ -362,10 +390,9 @@ function truncateUpper(value, type, limit = TRUNCATE_LIMIT) {
   }
   if ((name === 'binary' || name.startsWith('fixed[')) && value instanceof Uint8Array) {
     if (value.length <= limit) return value
-    const prefix = value.slice(0, limit)
-    for (let i = prefix.length - 1; i >= 0; i--) {
-      if (prefix[i] < 0xFF) {
-        const out = prefix.slice(0, i + 1)
+    for (let i = Math.min(limit, value.length) - 1; i >= 0; i--) {
+      if (value[i] < 0xFF) {
+        const out = copyPrefix(value, i + 1)
         out[i]++
         return out
       }
@@ -375,3 +402,15 @@ function truncateUpper(value, type, limit = TRUNCATE_LIMIT) {
   return value
 }
 
+/**
+ * Copy the first `length` bytes. A Node `Buffer` is a `Uint8Array` whose
+ * `slice` returns a view, so `slice` here would let an incremented upper
+ * bound write through to the caller's value and to the lower bound.
+ *
+ * @param {Uint8Array} bytes
+ * @param {number} length
+ * @returns {Uint8Array}
+ */
+function copyPrefix(bytes, length) {
+  return new Uint8Array(bytes.subarray(0, length))
+}

@@ -207,15 +207,74 @@ describe('computeColumnStats with metrics', () => {
   })
 })
 
+describe('computeColumnStats bounds safety', () => {
+  /** @type {Schema} */
+  const binarySchema = {
+    type: 'struct',
+    'schema-id': 0,
+    fields: [{ id: 1, name: 'b', required: false, type: 'binary' }],
+  }
+
+  it('does not write an incremented upper bound through a Buffer view', () => {
+    // Buffer.slice returns a view, unlike Uint8Array.slice.
+    const value = Buffer.from([1, 2])
+    const stats = computeColumnStats([{ b: value }], binarySchema, {
+      default: { kind: 'truncate', length: 1 },
+      columns: {},
+    })
+    expect([...stats.lower_bounds[1]]).toEqual([1])
+    expect([...stats.upper_bounds[1]]).toEqual([2])
+    expect([...value]).toEqual([1, 2])
+  })
+
+  it('does not match an inherited name against a plain columns object', () => {
+    /** @type {Schema} */
+    const oddSchema = {
+      type: 'struct',
+      'schema-id': 0,
+      fields: [
+        { id: 1, name: 'id', required: true, type: 'long' },
+        { id: 2, name: 'constructor', required: false, type: 'string' },
+        { id: 3, name: 'toString', required: false, type: 'string' },
+      ],
+    }
+    const records = [{ id: 1n, constructor: 'a', toString: 'b' }]
+    const plain = computeColumnStats(records, oddSchema, { default: { kind: 'none' }, columns: {} })
+    expect(plain.value_counts).toEqual({})
+
+    const resolved = resolveMetricsConfig(metadataWith({
+      'write.metadata.metrics.max-inferred-column-defaults': '1',
+    }), oddSchema)
+    expect(Object.keys(computeColumnStats(records, oddSchema, resolved).value_counts)).toEqual(['1'])
+  })
+
+  it('counts a geometry column in counts mode without walking its values', () => {
+    /** @type {Schema} */
+    const geoSchema = {
+      type: 'struct',
+      'schema-id': 0,
+      fields: [{ id: 1, name: 'g', required: false, type: 'geometry' }],
+    }
+    // A string is not a geometry: computing a bounding box would throw.
+    const records = [{ g: 'not a geometry' }, { g: null }, {}]
+    expect(() => computeColumnStats(records, geoSchema)).toThrow('geospatial column expects GeoJSON geometries')
+    const stats = computeColumnStats(records, geoSchema, { default: { kind: 'counts' }, columns: {} })
+    expect(stats.value_counts).toEqual({ 1: 3n })
+    expect(stats.null_value_counts).toEqual({ 1: 2n })
+    expect(stats.lower_bounds).toEqual({})
+  })
+})
+
 describe('resolveParquetOptions with metrics', () => {
   it('leaves statisticsTruncateLength unset without a metrics property', () => {
     expect('statisticsTruncateLength' in resolveParquetOptions(metadataWith())).toBe(false)
   })
 
   it('uses the longest bound the properties ask for', () => {
+    // Iceberg counts code points, the Parquet writer counts bytes: 4 per code point.
     expect(resolveParquetOptions(metadataWith({
       'write.metadata.metrics.column.repo': 'truncate(64)',
-    })).statisticsTruncateLength).toBe(64)
+    })).statisticsTruncateLength).toBe(256)
     expect(resolveParquetOptions(metadataWith({
       'write.metadata.metrics.default': 'truncate(8)',
       'write.metadata.metrics.column.repo': 'full',
@@ -317,6 +376,21 @@ describe('longer bounds prune string equality', () => {
     expect(await idsFor(table, OTHER)).toEqual({ ids: [3n, 4n], filesRead: 1 })
     expect(await idsFor(table, SERVER)).toEqual({ ids: [2n], filesRead: 1 })
     expect(await idsFor(table, 'https://github.com/nobody/nothing.git')).toEqual({ ids: [], filesRead: 0 })
+  })
+
+  it('keeps as many non-ASCII code points in parquet statistics as in the manifest', async () => {
+    const tableUrl = 'http://test/metrics-emoji'
+    const { resolver } = memResolver()
+    const catalog = fileCatalog({ resolver })
+    await icebergCreateTable({ catalog, tableUrl, schema, properties: { 'write.metadata.metrics.column.repo': 'truncate(4)' } })
+    const four = '\u{1F600}\u{1F601}\u{1F602}\u{1F603}'
+    await icebergAppend({ catalog, tableUrl, records: [{ id: 1n, repo: four, note: 'x' }, { id: 2n, repo: four, note: 'y' }] })
+    const metadata = await icebergMetadata({ tableUrl, resolver })
+    const { dataEntries } = splitManifestEntries(await icebergManifests({ metadata, resolver }))
+    expect(text.decode(boundOf(dataEntries[0].data_file.lower_bounds))).toBe(four)
+    const parquet = await parquetMetadataAsync(await resolver.reader(dataEntries[0].data_file.file_path))
+    const column = parquet.row_groups[0].columns.find(c => c.meta_data?.path_in_schema[0] === 'repo')
+    expect(column?.meta_data?.statistics?.min_value).toBe(four)
   })
 
   it('writes the longer bounds to the manifest and to parquet statistics', async () => {

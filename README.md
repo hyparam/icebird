@@ -281,7 +281,7 @@ await icebergCreateTable({
 })
 ```
 
-When a table sets a metrics mode property, Parquet statistics are written at the longest length those properties ask for, unless `parquetOptions.statisticsTruncateLength` is set.
+When a table sets a metrics mode property, Parquet statistics are written long enough to keep the longest bound those properties ask for (four bytes for each code point of a `truncate(N)`), unless `parquetOptions.statisticsTruncateLength` is set.
 
 If the table is created with a `sortOrder`, `icebergAppend` orders the rows in each written file by that order (tightening per-file column bounds for scan pruning). `icebergRewrite` compacts the current snapshot — reading every live row (deletes applied), sorting globally, and rewriting into consolidated, non-overlapping files via a `replace` snapshot (v2 tables):
 
