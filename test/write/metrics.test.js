@@ -1,6 +1,6 @@
 import { parquetMetadataAsync } from 'hyparquet'
 import { collect } from 'squirreling'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { fileCatalog } from '../../src/catalog/file.js'
 import { icebergManifests, splitManifestEntries } from '../../src/manifest.js'
 import { icebergMetadata } from '../../src/metadata.js'
@@ -194,6 +194,28 @@ describe('resolveMetricsConfig', () => {
     expect(metrics.columns.repo).toEqual({ kind: 'full' })
     expect(metrics.columns.note).toEqual(truncate16)
   })
+
+  it('promotes only transforms known to preserve order', () => {
+    /**
+     * @param {string} transform
+     * @returns {TableMetadata}
+     */
+    function sortedBy(transform) {
+      return {
+        ...metadataWith({ 'write.metadata.metrics.default': 'none' }),
+        'default-sort-order-id': 1,
+        'sort-orders': [{ 'order-id': 1, fields: [
+          { transform, 'source-id': 2, direction: 'asc', 'null-order': 'nulls-last' },
+        ] }],
+      }
+    }
+    for (const transform of ['identity', 'year', 'month', 'day', 'hour', 'truncate[8]']) {
+      expect(resolveMetricsConfig(sortedBy(transform), schema).columns.repo).toEqual(truncate16)
+    }
+    for (const transform of ['bucket[4]', 'void', 'zorder', 'truncate', 'something-new[2]']) {
+      expect(resolveMetricsConfig(sortedBy(transform), schema).columns.repo).toEqual({ kind: 'none' })
+    }
+  })
 })
 
 describe('computeColumnStats with metrics', () => {
@@ -249,6 +271,22 @@ describe('computeColumnStats bounds safety', () => {
     expect([...stats.lower_bounds[1]]).toEqual([1])
     expect([...stats.upper_bounds[1]]).toEqual([2])
     expect([...value]).toEqual([1, 2])
+  })
+
+  it('does not split a string it will keep whole', () => {
+    const big = 'x'.repeat(1 << 20)
+    const from = vi.spyOn(Array, 'from')
+    try {
+      const stats = computeColumnStats([{ id: 1n, repo: big, note: 'short' }], schema, {
+        default: { kind: 'truncate', length: 16 },
+        columns: { repo: { kind: 'full' } },
+      })
+      expect(stats.lower_bounds[2].length).toBe(big.length)
+      expect(stats.upper_bounds[2].length).toBe(big.length)
+      expect(from).not.toHaveBeenCalled()
+    } finally {
+      from.mockRestore()
+    }
   })
 
   it('does not match an inherited name against a plain columns object', () => {

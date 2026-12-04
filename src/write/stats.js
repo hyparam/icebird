@@ -20,6 +20,7 @@ const METRICS_MAX_INFERRED = 'write.metadata.metrics.max-inferred-column-default
 const MAX_INFERRED_DEFAULT = 100
 const MAX_UTF8_BYTES = 4
 const MAX_INT32 = 2147483647
+const ORDER_PRESERVING = new Set(['identity', 'year', 'month', 'day', 'hour'])
 
 /** @type {MetricsMode} */
 const TRUNCATE_16 = { kind: 'truncate', length: TRUNCATE_LIMIT }
@@ -117,14 +118,14 @@ export function resolveMetricsConfig(metadata, schema) {
 }
 
 /**
- * Whether a partition or sort transform preserves the order of its source
- * values: every transform except `bucket` and `void`.
+ * Whether a partition or sort transform is known to preserve the order of
+ * its source values. An unrecognized transform is not promoted.
  *
  * @param {string} transform
  * @returns {boolean}
  */
 function preservesOrder(transform) {
-  return !transform.startsWith('bucket') && transform !== 'void'
+  return ORDER_PRESERVING.has(transform) || /^truncate\[\d+\]$/.test(transform)
 }
 
 /**
@@ -355,6 +356,9 @@ export function computeFieldSummary(values, type) {
 function truncateLower(value, type, limit = TRUNCATE_LIMIT) {
   const name = typeName(type)
   if (name === 'string' && typeof value === 'string') {
+    // A string has at most as many code points as UTF-16 units, so a short
+    // or unlimited value is returned without splitting it.
+    if (value.length <= limit) return value
     const cps = Array.from(value)
     if (cps.length <= limit) return value
     return cps.slice(0, limit).join('')
@@ -380,6 +384,9 @@ function truncateLower(value, type, limit = TRUNCATE_LIMIT) {
 function truncateUpper(value, type, limit = TRUNCATE_LIMIT) {
   const name = typeName(type)
   if (name === 'string' && typeof value === 'string') {
+    // A string has at most as many code points as UTF-16 units, so a short
+    // or unlimited value is returned without splitting it.
+    if (value.length <= limit) return value
     const cps = Array.from(value)
     if (cps.length <= limit) return value
     const prefix = cps.slice(0, limit)
