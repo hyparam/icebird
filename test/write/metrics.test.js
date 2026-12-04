@@ -35,7 +35,7 @@ const text = new TextDecoder()
  * @returns {TableMetadata}
  */
 function metadataWith(properties) {
-  return /** @type {TableMetadata} */ ({ properties })
+  return /** @type {TableMetadata} */ ({ properties, schemas: [schema], 'current-schema-id': 0 })
 }
 
 describe('parseMetricsMode', () => {
@@ -345,6 +345,39 @@ describe('resolveParquetOptions with metrics', () => {
       'write.metadata.metrics.default': 'counts',
       'write.metadata.metrics.column.repo': 'none',
     }))).toBeUndefined()
+  })
+
+  it('sizes from string and binary columns only', () => {
+    // `full` on the integer id must not lift the limit for the text columns.
+    expect('statisticsTruncateLength' in resolveParquetOptions(metadataWith({
+      'write.metadata.metrics.column.id': 'full',
+    }))).toBe(false)
+    expect(resolveParquetOptions(metadataWith({
+      'write.metadata.metrics.column.id': 'full',
+      'write.metadata.metrics.column.repo': 'truncate(8)',
+    })).statisticsTruncateLength).toBe(32)
+    // A property for a column the schema does not have is ignored.
+    expect(configuredMetricsLength(metadataWith({
+      'write.metadata.metrics.column.missing': 'full',
+    }))).toBeUndefined()
+  })
+
+  it('counts a binary column in bytes and a string column in code points', () => {
+    /** @type {TableMetadata} */
+    const metadata = {
+      ...metadataWith({ 'write.metadata.metrics.default': 'truncate(10)' }),
+      schemas: [{ type: 'struct', 'schema-id': 0, fields: [{ id: 1, name: 'b', required: false, type: 'binary' }] }],
+    }
+    expect(configuredMetricsLength(metadata)).toBe(10)
+    expect(configuredMetricsLength(metadataWith({ 'write.metadata.metrics.default': 'truncate(10)' }))).toBe(40)
+  })
+
+  it('lets a column property lower one column below the default', () => {
+    expect(configuredMetricsLength(metadataWith({
+      'write.metadata.metrics.default': 'full',
+      'write.metadata.metrics.column.repo': 'none',
+      'write.metadata.metrics.column.note': 'truncate(4)',
+    }))).toBe(16)
   })
 
   it('ignores modes inferred from the partition spec', () => {

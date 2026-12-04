@@ -130,24 +130,36 @@ function preservesOrder(transform) {
 
 /**
  * The Parquet statistics length, in bytes, that keeps every bound the table's
- * metrics properties ask for, or undefined when no property asks for bounds.
- * `full` is Infinity. Iceberg counts a string's `truncate(N)` in code points
- * and the Parquet writer counts bytes, so N becomes 4N, the most UTF-8 bytes
- * N code points can take. Only the configured properties count, not modes
- * inferred from the sort order or partition spec, so a table that sets none
- * keeps the Parquet writer's own default.
+ * metrics properties ask for, or undefined when no property asks for one.
+ *
+ * The Parquet writer has one length for the whole file and applies it only to
+ * string and binary bounds, so only those columns of the current schema
+ * count: `full` on an integer column must not lift the limit for an
+ * unrelated text column. Each column takes its own property, else the
+ * configured default. `full` is Infinity. Iceberg counts a string's
+ * `truncate(N)` in code points and the writer counts bytes, so a string's N
+ * becomes 4N, the most UTF-8 bytes N code points can take; a binary column's
+ * N is already bytes. Modes inferred from the sort order or partition spec do
+ * not count, so a table that sets no property keeps the writer's default.
  *
  * @param {TableMetadata} metadata
  * @returns {number | undefined}
  */
 export function configuredMetricsLength(metadata) {
+  const properties = metadata.properties ?? {}
+  const schema = metadata.schemas?.find(s => s['schema-id'] === metadata['current-schema-id'])
+  if (!schema) return undefined
+  const configuredDefault = parseMetricsMode(properties[METRICS_DEFAULT])
   /** @type {number | undefined} */
   let longest
-  for (const [key, value] of Object.entries(metadata.properties ?? {})) {
-    if (key !== METRICS_DEFAULT && !key.startsWith(METRICS_COLUMN)) continue
-    const mode = parseMetricsMode(value)
+  for (const field of schema.fields) {
+    const type = typeName(field.type)
+    if (type !== 'string' && type !== 'binary') continue
+    const key = METRICS_COLUMN + field.name
+    const mode = (Object.hasOwn(properties, key) ? parseMetricsMode(properties[key]) : undefined) ?? configuredDefault
     const length = mode?.kind === 'full' ? Infinity
-      : mode?.kind === 'truncate' ? mode.length * MAX_UTF8_BYTES : undefined
+      : mode?.kind !== 'truncate' ? undefined
+        : type === 'string' ? mode.length * MAX_UTF8_BYTES : mode.length
     if (length !== undefined && (longest === undefined || length > longest)) longest = length
   }
   return longest
