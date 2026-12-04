@@ -19,6 +19,7 @@ const METRICS_COLUMN = 'write.metadata.metrics.column.'
 const METRICS_MAX_INFERRED = 'write.metadata.metrics.max-inferred-column-defaults'
 const MAX_INFERRED_DEFAULT = 100
 const MAX_UTF8_BYTES = 4
+const MAX_INT32 = 2147483647
 
 /** @type {MetricsMode} */
 const TRUNCATE_16 = { kind: 'truncate', length: TRUNCATE_LIMIT }
@@ -37,8 +38,9 @@ export function parseMetricsMode(value) {
   if (text === 'none' || text === 'counts' || text === 'full') return { kind: text }
   const match = /^truncate\((\d+)\)$/.exec(text)
   if (!match) return undefined
+  // Iceberg Java parses the length as a signed 32-bit integer.
   const length = Number(match[1])
-  if (!Number.isSafeInteger(length) || length < 1) return undefined
+  if (length < 1 || length > MAX_INT32) return undefined
   return { kind: 'truncate', length }
 }
 
@@ -63,8 +65,11 @@ export function parseMetricsMode(value) {
 export function resolveMetricsConfig(metadata, schema) {
   const properties = metadata.properties ?? {}
   const configuredDefault = parseMetricsMode(properties[METRICS_DEFAULT])
-  const parsedMax = Number.parseInt(properties[METRICS_MAX_INFERRED], 10)
-  const maxInferred = Number.isSafeInteger(parsedMax) && parsedMax >= 0 ? parsedMax : MAX_INFERRED_DEFAULT
+  // The whole value must be a non-negative 32-bit integer: `parseInt` would
+  // read `0.5` as 0 and drop metrics from every column.
+  const rawMax = properties[METRICS_MAX_INFERRED]
+  const parsedMax = typeof rawMax === 'string' && /^\d+$/.test(rawMax.trim()) ? Number(rawMax) : NaN
+  const maxInferred = parsedMax <= MAX_INT32 ? parsedMax : MAX_INFERRED_DEFAULT
 
   // No prototype, so a column named `constructor` or `__proto__` is a plain key.
   /** @type {Record<string, MetricsMode>} */

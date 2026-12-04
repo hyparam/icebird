@@ -52,6 +52,12 @@ describe('parseMetricsMode', () => {
     expect(parseMetricsMode('all')).toBeUndefined()
     expect(parseMetricsMode(undefined)).toBeUndefined()
   })
+
+  it('accepts lengths up to a signed 32-bit integer only', () => {
+    expect(parseMetricsMode('truncate(2147483647)')).toEqual({ kind: 'truncate', length: 2147483647 })
+    expect(parseMetricsMode('truncate(2147483648)')).toBeUndefined()
+    expect(parseMetricsMode('truncate(99999999999999999999)')).toBeUndefined()
+  })
 })
 
 describe('resolveMetricsConfig', () => {
@@ -104,7 +110,7 @@ describe('resolveMetricsConfig', () => {
   })
 
   it('falls back to 100 for a negative or unparseable max', () => {
-    for (const value of ['-1', 'many']) {
+    for (const value of ['-1', 'many', '0.5', '2x', '', '2147483648']) {
       const metrics = resolveMetricsConfig(metadataWith({
         'write.metadata.metrics.max-inferred-column-defaults': value,
       }), schema)
