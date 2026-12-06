@@ -1,5 +1,8 @@
 # Icebird Changelog
 
+## [0.10.2]
+ - Bump dependencies
+
 ## [0.10.1]
  - Honor `write.metadata.metrics.default`, `write.metadata.metrics.column.<name>`, and `write.metadata.metrics.max-inferred-column-defaults` when writing manifest bounds and Parquet statistics
  - Tables with more than 100 columns and no metrics default now report metrics for the first 100 columns only, and partition source columns report full bounds
@@ -9,7 +12,7 @@
  - Breaking: remove the `codec` option from `writeParquet`, `writePositionDeleteFile`, and `writePositionDeletes`; pass `parquetOptions.codec` instead
 
 ## [0.9.11]
- - Update hyparquet to 1.34.0, hyparquet-writer to 0.18.2, and squirreling to 0.17.11
+ - Bump dependencies
 
 ## [0.9.10]
  - Fix position deletes, deletion vectors, and manifest rewrites failing with `union branch not found` on day-partitioned tables
@@ -33,13 +36,13 @@
  - SQL `LIKE` prefix filters on string columns now prune data files
 
 ## [0.9.3]
- - Internal changes only
+ - Bump dependencies
 
 ## [0.9.2]
  - New `icebergUpsert` replaces rows matching on join columns and inserts the rest, committed as a single overwrite snapshot
 
 ## [0.9.1]
- - Internal changes only
+ - Bump dependencies
 
 ## [0.9.0]
  - New `icebergRewriteManifests` rewrites a table's data manifests into target-size manifests sorted by partition value, without touching data files
@@ -103,7 +106,7 @@
  - Fix pushed-down `where` filters returning wrong rows on nullable columns: negated and not-equal comparisons now fall back to the engine so null cells are handled consistently
 
 ## [0.8.20]
- - Update squirreling to 0.15.2
+ - Bump dependencies
 
 ## [0.8.19]
  - Fix REST catalog commits crashing with "Do not know how to serialize a BigInt" for snapshot ids above 2^53

@@ -1,6 +1,6 @@
 {
   "name": "icebird",
-  "version": "0.10.1",
+  "version": "0.10.2",
   "description": "Apache Iceberg client for javascript",
   "author": "Hyperparam",
   "homepage": "https://hyperparam.app",
@@ -53,10 +53,10 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "hyparquet": "1.34.1",
-    "hyparquet-compressors": "1.1.3",
-    "hyparquet-writer": "0.18.3",
-    "squirreling": "0.17.12"
+    "hyparquet": "1.34.2",
+    "hyparquet-compressors": "1.1.4",
+    "hyparquet-writer": "0.18.4",
+    "squirreling": "0.17.13"
   },
   "peerDependencies": {
     "@aws-sdk/credential-providers": "^3.0.0"
@@ -67,12 +67,12 @@
     }
   },
   "devDependencies": {
-    "@aws-sdk/credential-providers": "3.1184.0",
+    "@aws-sdk/credential-providers": "3.1185.0",
     "@eslint/js": "10.0.1",
     "@types/node": "26.6.11",
     "@vitest/coverage-v8": "5.1.2",
     "eslint": "10.16.0",
-    "eslint-plugin-jsdoc": "65.7.0",
+    "eslint-plugin-jsdoc": "65.7.3",
     "globals": "17.15.0",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
