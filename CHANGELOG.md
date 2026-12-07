@@ -1,5 +1,8 @@
 # Icebird Changelog
 
+## [0.10.4]
+ - Bump dependencies
+
 ## [0.10.3]
  - Bump dependencies
 
