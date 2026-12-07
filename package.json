@@ -1,6 +1,6 @@
 {
   "name": "icebird",
-  "version": "0.10.2",
+  "version": "0.10.3",
   "description": "Apache Iceberg client for javascript",
   "author": "Hyperparam",
   "homepage": "https://hyperparam.app",
@@ -53,9 +53,9 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "hyparquet": "1.34.2",
+    "hyparquet": "1.34.3",
     "hyparquet-compressors": "1.1.4",
-    "hyparquet-writer": "0.18.4",
+    "hyparquet-writer": "0.18.5",
     "squirreling": "0.17.13"
   },
   "peerDependencies": {
