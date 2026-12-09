@@ -1,5 +1,8 @@
 # Icebird Changelog
 
+## [0.10.5]
+ - Add `offsetIndex` and `columnIndex` options to `parquetOptions`
+
 ## [0.10.4]
  - Bump dependencies
 
