@@ -29,6 +29,14 @@ describe('s3SignedResolver', () => {
     expect(psUrl).toBe('https://acct.r2.cloudflarestorage.com/bucket/key')
   })
 
+  it('percent-encodes the key so a literal % reaches S3', async () => {
+    const url = await captureUrl(
+      { accessKeyId: 'AKID', secretAccessKey: 'SECRET', region: 'auto', endpoint: 'http://127.0.0.1:9000', pathStyle: true },
+      's3://bucket/t/data/ts=2024-01-01T12%3A30%3A00/f.parquet'
+    )
+    expect(url).toBe('http://127.0.0.1:9000/bucket/t/data/ts%3D2024-01-01T12%253A30%253A00/f.parquet')
+  })
+
   it('falls back to regional AWS S3 endpoint when no endpoint given', async () => {
     const url = await captureUrl(
       { accessKeyId: 'AKID', secretAccessKey: 'SECRET', region: 'us-west-2' },

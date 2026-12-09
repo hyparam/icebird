@@ -42,10 +42,23 @@ export function translateS3Url(url) {
       throw new Error('Invalid S3 URL, missing "/" after bucket')
     }
     const bucket = rest.slice(0, slashIndex)
-    const key = rest.slice(slashIndex)
-    return `https://${bucket}.s3.amazonaws.com${key}`
+    const key = rest.slice(slashIndex + 1)
+    return `https://${bucket}.s3.amazonaws.com/${s3KeyToUrlPath(key)}`
   }
   return url
+}
+
+/**
+ * Percent-encodes an S3 object key for use as a URL path, keeping the `/`
+ * separators. An `s3://` location holds the key as-is, and Iceberg writers
+ * escape partition values in paths (`ts=2024-01-01T12%3A30%3A00`), so a `%`
+ * in the key is a literal character that S3 would otherwise decode.
+ *
+ * @param {string} key
+ * @returns {string}
+ */
+export function s3KeyToUrlPath(key) {
+  return key.split('/').map(encodeURIComponent).join('/')
 }
 
 /**
