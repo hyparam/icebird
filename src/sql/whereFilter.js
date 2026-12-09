@@ -214,7 +214,9 @@ function castTimestamp(val) {
     return isNaN(date.getTime()) ? undefined : date
   }
   if (typeof val === 'string' && /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2})?/.test(val)) {
-    const date = new Date(val)
+    // Timestamps without a zone are UTC, like date-only strings, not host local time.
+    const zoneless = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(val)
+    const date = new Date(zoneless ? val.replace(' ', 'T') + 'Z' : val)
     if (!isNaN(date.getTime())) return date
   }
   return undefined
