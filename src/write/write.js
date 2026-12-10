@@ -176,8 +176,8 @@ class NothingToRewriteError extends Error {}
  *
  * Like {@link icebergRewrite}, an upsert is NOT retried: its deletes are bound
  * to the snapshot it scanned. On conflict the commit error surfaces and the
- * caller should re-run the upsert. Staged files are never deleted after a
- * failed commit, since a lost response may hide a successful one.
+ * caller should re-run the upsert. A rejected REST commit releases its staged files when the resolver supports
+ * deletion. An ambiguous commit retains them in case the commit succeeded.
  *
  * @param {object} options
  * @param {Catalog} options.catalog
@@ -188,20 +188,28 @@ class NothingToRewriteError extends Error {}
  * @param {Record<string, any>[]} options.records
  * @param {ParquetOptions} [options.parquetOptions]
  * @param {string[]} [options.joinCols] - Defaults to the schema's identifier fields.
+ * @param {import('hyparquet').ParquetQueryFilter} [options.matchFilter] - Bounds that every existing row matching an incoming key is known to satisfy.
  * @returns {Promise<TableMetadata>}
  */
-export async function icebergUpsert({ catalog, namespace, table, tableUrl, resolver, records, joinCols, parquetOptions }) {
+export async function icebergUpsert({ catalog, namespace, table, tableUrl, resolver, records, joinCols, matchFilter, parquetOptions }) {
   const ctx = await loadTable({ catalog, namespace, table, tableUrl, resolver })
   const staged = await icebergStageUpsert({
     tableUrl: ctx.tableUrl,
     metadata: ctx.metadata,
     records,
-    joinCols,
+    joinCols, matchFilter,
     resolver: requireResolver(ctx.resolver, 'icebergUpsert'),
     parquetOptions,
   })
-  // Single commit attempt: see the doc comment on why an upsert must not retry.
-  return await commitStaged(catalog, { namespace, table }, ctx, staged)
+  try {
+    return await commitStaged(catalog, { namespace, table }, ctx, staged)
+  } catch (error) {
+    const deleter = ctx.resolver?.deleter
+    if (catalog.type === 'rest' && deleter && isCommitConflict(error)) {
+      await Promise.all(staged.writtenFiles.map(path => deleter(path)))
+    }
+    throw error
+  }
 }
 
 /**
