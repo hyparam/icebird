@@ -322,7 +322,7 @@ describe('icebergUpsert', () => {
     const records = [{ id: 2n, name: 'east' }]
     await icebergAppend({ catalog, tableUrl, records })
     const read = vi.spyOn(resolver, 'reader')
-    const metadata = await icebergUpsert({ catalog, tableUrl, records, matchFilter: { name: 'east' } })
+    const metadata = await icebergUpsert({ catalog, tableUrl, records, matchFilter: { name: { $eq: 'east' } } })
     expect(read).not.toHaveBeenCalledWith(manifests[0].manifest_path)
     expect(byId(await icebergRead({ tableUrl, metadata, resolver }))).toEqual([{ id: 1n, name: 'west' }, ...records])
   })
