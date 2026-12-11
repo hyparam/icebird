@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cachingResolver, readParquetMetadata, s3ParseUrl, urlResolver } from '../src/fetch.js'
+import { cachingResolver, readParquetMetadata, s3ParseUrl, translateS3Url, urlResolver } from '../src/fetch.js'
 
 /**
  * @import {AsyncBuffer} from 'hyparquet'
@@ -400,6 +400,13 @@ describe('cachingResolver', () => {
     const cached = cachingResolver(base)
     requireWriter(cached)('s3://b/x', { ifNoneMatch: '*' })
     expect(writerCalls).toEqual([{ url: 's3://b/x', options: { ifNoneMatch: '*' } }])
+  })
+})
+
+describe('translateS3Url', () => {
+  it('percent-encodes the key so a literal % reaches S3', () => {
+    expect(translateS3Url('s3://bucket/t/data/ts=2024-01-01T12%3A30%3A00/a b.parquet'))
+      .toBe('https://bucket.s3.amazonaws.com/t/data/ts%3D2024-01-01T12%253A30%253A00/a%20b.parquet')
   })
 })
 
