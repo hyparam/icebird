@@ -33,10 +33,11 @@ import { partitionTupleKey, writePositionDeletes } from './stage-position-delete
  * @param {Record<string, any>[]} options.records
  * @param {ParquetOptions} [options.parquetOptions]
  * @param {string[]} [options.joinCols] - Defaults to the schema's identifier fields.
+ * @param {import('hyparquet').ParquetQueryFilter} [options.matchFilter] - Bounds that every existing row matching an incoming key is known to satisfy.
  * @param {Resolver} options.resolver - Resolver with a writer method.
  * @returns {Promise<StagedUpdate>}
  */
-export async function icebergStageUpsert({ tableUrl, metadata, records, joinCols, resolver, parquetOptions }) {
+export async function icebergStageUpsert({ tableUrl, metadata, records, joinCols, matchFilter, resolver, parquetOptions }) {
   if (metadata['format-version'] !== 2) {
     throw new Error(`upsert supports format-version 2 only, got ${metadata['format-version']}`)
   }
@@ -58,7 +59,7 @@ export async function icebergStageUpsert({ tableUrl, metadata, records, joinCols
     keys.add(key)
   }
 
-  const { deletes, candidates } = await findMatchingRows({ metadata, resolver, schema, keyFields, records, keys })
+  const { deletes, candidates } = await findMatchingRows({ metadata, resolver, schema, keyFields, records, keys, matchFilter })
   // Write the data first: a record the writer rejects leaves no delete files.
   const prepared = await prepareAppend({ tableUrl, metadata, records, resolver, parquetOptions })
   const sequenceNumber = BigInt(metadata['last-sequence-number'] ?? 0) + 1n
@@ -179,20 +180,22 @@ function encodeKey(values) {
  * @param {Schema} options.schema
  * @param {Field[]} options.keyFields
  * @param {Record<string, any>[]} options.records
+ * @param {import('hyparquet').ParquetQueryFilter} [options.matchFilter]
  * @param {Set<string>} options.keys
  * @returns {Promise<{deletes: {file_path: string, pos: bigint}[], candidates: ManifestEntry[]}>}
  */
-async function findMatchingRows({ metadata, resolver, schema, keyFields, records, keys }) {
+async function findMatchingRows({ metadata, resolver, schema, keyFields, records, keys, matchFilter }) {
   if (currentSnapshot(metadata) === undefined || !records.length) return { deletes: [], candidates: [] }
   /** @type {Record<string, {$in: any[]}>} */
   const filter = {}
   for (const field of keyFields) {
     filter[field.name] = { $in: [...new Set(records.map(r => r[field.name]))] }
   }
-  const manifests = await icebergManifests({ metadata, resolver, filter })
+  const scanFilter = matchFilter ? { $and: [filter, matchFilter] } : filter
+  const manifests = await icebergManifests({ metadata, resolver, filter: scanFilter })
   const { dataEntries, deleteEntries } = splitManifestEntries(manifests)
   const candidates = dataEntries.filter(entry =>
-    partitionMightMatch(filter, entry, schema, metadata) && fileMightMatch(filter, entry, schema))
+    partitionMightMatch(scanFilter, entry, schema, metadata) && fileMightMatch(scanFilter, entry, schema))
   // Only fetch delete files that apply to a candidate.
   const applicable = deleteEntries.filter(deleteEntry => candidates.some(entry => deleteFileAppliesToDataEntry(
     entry, deleteEntry, metadata, deleteEntry.data_file.content === 2 ? 'equality' : 'position')))

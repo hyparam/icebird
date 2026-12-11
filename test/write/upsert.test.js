@@ -1,7 +1,8 @@
 import { parquetMetadata } from 'hyparquet'
 import { describe, expect, it, vi } from 'vitest'
 import { fileCatalog } from '../../src/catalog/file.js'
-import { icebergManifests } from '../../src/manifest.js'
+import { stringifyIcebergJson } from '../../src/json.js'
+import { icebergManifestList, icebergManifests } from '../../src/manifest.js'
 import { icebergRead } from '../../src/read.js'
 import { fileCatalogCommit } from '../../src/write/commit.js'
 import { writeParquet } from '../../src/write/parquet.js'
@@ -284,6 +285,55 @@ describe('icebergUpsert', () => {
     await expect(fileCatalogCommit({ tableUrl, metadata: m2, staged: upsert, resolver }))
       .rejects.toThrow(/ref main expected snapshot/)
     expect(await icebergRead({ tableUrl, metadata: m2, resolver })).toEqual([{ id: 1n, name: 'a' }, { id: 2n, name: 'c' }])
+  })
+
+  it.each([409, 412, 500])('cleans only definitively rejected REST writes (HTTP %d)', async status => {
+    const tableUrl = 'http://test/upsert-rest'
+    const { resolver, files } = memResolver()
+    const catalog = fileCatalog({ resolver })
+    await icebergCreateTable({ catalog, tableUrl, schema })
+    const metadata = await icebergAppend({ catalog, tableUrl, records: [{ id: 1n, name: 'old' }] })
+    const before = [...files.keys()]
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const error = new Error('delete failed')
+    if (status === 412) vi.spyOn(resolver, 'deleter').mockRejectedValueOnce(error)
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(stringifyIcebergJson({ metadata })))
+      .mockResolvedValueOnce(new Response('', { status }))
+    try {
+      await expect(icebergUpsert({
+        catalog: { type: 'rest', url: 'http://catalog', prefix: '', defaults: {}, overrides: {} },
+        namespace: 'test', table: 'upsert', resolver, records: [{ id: 1n, name: 'new' }],
+      })).rejects.toMatchObject({ status })
+      expect(before.every(path => files.has(path))).toBe(true)
+      if (status === 409) expect([...files.keys()]).toEqual(before)
+      else if (status === 412) {
+        const remaining = [...files.keys()].filter(path => !before.includes(path))
+        expect(remaining).toHaveLength(1)
+        expect(warn).toHaveBeenCalledWith('icebergUpsert: failed to delete rejected file', remaining[0], error)
+      }
+      else expect(files.size).toBeGreaterThan(before.length)
+      expect(await icebergRead({ tableUrl, metadata, resolver })).toEqual([{ id: 1n, name: 'old' }])
+    } finally {
+      warn.mockRestore()
+      fetch.mockRestore()
+    }
+  })
+
+  it('skips unrelated data manifests when the key has an immutable partition', async () => {
+    const tableUrl = 'http://test/upsert-prune'
+    const { resolver } = memResolver()
+    const catalog = fileCatalog({ resolver })
+    await icebergCreateTable({ catalog, tableUrl, schema,
+      partitionSpec: { 'spec-id': 0, fields: [{ 'source-id': 2, 'field-id': 1000, name: 'name', transform: 'identity' }] },
+    })
+    const first = await icebergAppend({ catalog, tableUrl, records: [{ id: 1n, name: 'west' }] })
+    const { manifests } = await icebergManifestList({ metadata: first, resolver })
+    const records = [{ id: 2n, name: 'east' }]
+    await icebergAppend({ catalog, tableUrl, records })
+    const read = vi.spyOn(resolver, 'reader')
+    const metadata = await icebergUpsert({ catalog, tableUrl, records, matchFilter: { name: { $eq: 'east' } } })
+    expect(read).not.toHaveBeenCalledWith(manifests[0].manifest_path)
+    expect(byId(await icebergRead({ tableUrl, metadata, resolver }))).toEqual([{ id: 1n, name: 'west' }, ...records])
   })
 
   it('keeps staged files when the commit outcome is unknown', async () => {
