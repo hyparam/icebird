@@ -1,5 +1,11 @@
 # Icebird Changelog
 
+## [0.10.6]
+ - Add `matchFilter` option to `icebergUpsert` to limit the scan for existing rows
+ - Delete staged files when a REST catalog rejects an upsert with a conflict
+ - Fix SQL timestamp filters dropping rows outside UTC; timestamps without a zone are read as UTC
+ - Fix 404s on S3 keys containing `%` or other special characters. `s3://` paths are now percent-encoded, so pass them unencoded
+
 ## [0.10.5]
  - Add `offsetIndex` and `columnIndex` options to `parquetOptions`
 

@@ -4,3 +4,4 @@ coverage
 *.tgz
 types
 AGENTS.md
+.DS_Store
