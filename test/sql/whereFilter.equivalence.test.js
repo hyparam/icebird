@@ -1,5 +1,5 @@
 import { collect, executeSql } from 'squirreling'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { fileCatalogCommit } from '../../src/write/commit.js'
 import { icebergCreate } from '../../src/create.js'
 import { icebergQuery } from '../../src/sql/icebergQuery.js'
@@ -113,4 +113,36 @@ describe('pushed-down WHERE matches the engine on nullable columns', () => {
       }
     })
   }
+
+  // The engine reads a timestamp without a zone as UTC, whatever the host's
+  // time zone. Run off UTC so a local-time parse in the pushdown shows up.
+  describe('with zoneless timestamp literals off UTC', () => {
+    /** @type {string | undefined} */
+    let tz
+    beforeAll(() => {
+      tz = process.env.TZ
+      process.env.TZ = 'Asia/Kolkata'
+    })
+    afterAll(() => {
+      if (tz === undefined) delete process.env.TZ
+      else process.env.TZ = tz
+    })
+
+    // A bare string is typed against the column only by the planner, so the
+    // legacy scan path gets typed literals alone.
+    for (const [predicate, paths] of /** @type {[string, boolean[]][]} */ ([
+      ['ts = \'2026-08-11 00:00:00\'', [false]],
+      ['ts <= \'2026-08-11T00:00:00\'', [false]],
+      ['ts >= TIMESTAMP \'2026-08-13 00:00:00\'', [false, true]],
+      ['ts = CAST(\'2026-08-13T00:00:00.000\' AS TIMESTAMP)', [false, true]],
+    ])) {
+      it(`agrees for ${predicate}`, async () => {
+        for (const legacy of paths) {
+          const { pushed, engine } = await bothWays(predicate, legacy)
+          expect(engine).toHaveLength(1)
+          expect(pushed).toEqual(engine)
+        }
+      })
+    }
+  })
 })
