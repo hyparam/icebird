@@ -174,10 +174,9 @@ class NothingToRewriteError extends Error {}
  * Incoming records always win. See {@link icebergStageUpsert} for the supported tables and
  * join columns.
  *
- * Like {@link icebergRewrite}, an upsert is NOT retried: its deletes are bound
- * to the snapshot it scanned. On conflict the commit error surfaces and the
- * caller should re-run the upsert. A rejected REST commit releases its staged files when the resolver supports
- * deletion. An ambiguous commit retains them in case the commit succeeded.
+ * Upserts make one commit attempt by default. On a rejected REST commit,
+ * maxRetries allows a fresh scan and new position deletes against the latest
+ * snapshot. An ambiguous commit retains its files and surfaces the error.
  *
  * @param {object} options
  * @param {Catalog} options.catalog
@@ -187,25 +186,24 @@ class NothingToRewriteError extends Error {}
  * @param {Resolver} [options.resolver]
  * @param {Record<string, any>[]} options.records
  * @param {ParquetOptions} [options.parquetOptions]
+ * @param {number} [options.maxRetries] - Maximum REST commit conflict retries (default 0), subject to the table retry policy.
  * @param {string[]} [options.joinCols] - Defaults to the schema's identifier fields.
  * @param {import('hyparquet').ParquetQueryFilter} [options.matchFilter] - Bounds that every existing row matching an incoming key is known to satisfy.
  * @returns {Promise<TableMetadata>}
  */
-export async function icebergUpsert({ catalog, namespace, table, tableUrl, resolver, records, joinCols, matchFilter, parquetOptions }) {
+export async function icebergUpsert({ catalog, namespace, table, tableUrl, resolver, records, joinCols, matchFilter, parquetOptions, maxRetries = 0 }) {
+  if (!Number.isSafeInteger(maxRetries) || maxRetries < 0) throw new RangeError('maxRetries must be a non-negative integer')
   const ctx = await loadTable({ catalog, namespace, table, tableUrl, resolver })
-  const staged = await icebergStageUpsert({
-    tableUrl: ctx.tableUrl,
-    metadata: ctx.metadata,
-    records,
-    joinCols, matchFilter,
-    resolver: requireResolver(ctx.resolver, 'icebergUpsert'),
-    parquetOptions,
-  })
-  try {
-    return await commitStaged(catalog, { namespace, table }, ctx, staged)
-  } catch (error) {
-    const deleter = ctx.resolver?.deleter
-    if (catalog.type === 'rest' && deleter && isCommitConflict(error)) {
+  return await commitWithRetry({
+    catalog, target: { namespace, table }, ctx,
+    maxRetries: catalog.type === 'rest' ? maxRetries : 0,
+    stage: workingCtx => icebergStageUpsert({
+      tableUrl: workingCtx.tableUrl, metadata: workingCtx.metadata, records, joinCols, matchFilter,
+      resolver: requireResolver(workingCtx.resolver, 'icebergUpsert'), parquetOptions,
+    }),
+    async onConflict(staged) {
+      const deleter = ctx.resolver?.deleter
+      if (catalog.type !== 'rest' || !deleter) return
       await Promise.all(staged.writtenFiles.map(async path => {
         try {
           await deleter(path)
@@ -213,9 +211,8 @@ export async function icebergUpsert({ catalog, namespace, table, tableUrl, resol
           console.warn('icebergUpsert: failed to delete rejected file', path, cleanupError)
         }
       }))
-    }
-    throw error
-  }
+    },
+  })
 }
 
 /**
@@ -707,12 +704,15 @@ async function commitStaged(catalog, target, ctx, staged) {
  * @param {{namespace?: string | string[], table?: string}} options.target
  * @param {{metadata: TableMetadata, metadataFileName: string | undefined, version?: number, tableUrl: string, resolver: Resolver | undefined}} options.ctx - The initial loaded ctx; refreshed on retry.
  * @param {(workingCtx: {metadata: TableMetadata, metadataFileName: string | undefined, version?: number, tableUrl: string, resolver: Resolver | undefined}) => Promise<StagedCommit> | StagedCommit} options.stage
+ * @param {number} [options.maxRetries] - Caller limit on retries; preserve the catalog error when exhausted.
+ * @param {(staged: StagedCommit) => Promise<void>} [options.onConflict] - Release files private to this rejected attempt.
  * @returns {Promise<TableMetadata>}
  */
-async function commitWithRetry({ catalog, target, ctx, stage }) {
+async function commitWithRetry({ catalog, target, ctx, stage, maxRetries, onConflict }) {
   const retryEnabled = catalog.type === 'rest'
     || catalog.type === 'file' && catalog.conditionalCommits === true
   const policy = resolveRetryPolicy(ctx.metadata)
+  if (maxRetries !== undefined) policy.maxAttempts = Math.min(policy.maxAttempts, maxRetries + 1)
   const startedAt = Date.now()
   let workingCtx = ctx
   for (let attempt = 1; attempt <= policy.maxAttempts; attempt++) {
@@ -721,7 +721,9 @@ async function commitWithRetry({ catalog, target, ctx, stage }) {
       return await commitStaged(catalog, target, workingCtx, staged)
     } catch (err) {
       if (!retryEnabled || !isCommitConflict(err)) throw err
+      await onConflict?.(staged)
       if (attempt === policy.maxAttempts) {
+        if (maxRetries !== undefined) throw err
         throw new Error(
           `${catalog.type} catalog commit failed after ${policy.maxAttempts} attempts due to concurrent commits`,
           { cause: err }
@@ -729,6 +731,7 @@ async function commitWithRetry({ catalog, target, ctx, stage }) {
       }
       const elapsed = Date.now() - startedAt
       if (elapsed >= policy.totalTimeoutMs) {
+        if (maxRetries !== undefined) throw err
         throw new Error(
           `${catalog.type} catalog commit retry budget exhausted after ${attempt} attempts and ${elapsed}ms (limit ${policy.totalTimeoutMs}ms)`,
           { cause: err }

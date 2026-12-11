@@ -281,7 +281,7 @@ await icebergRewrite({ catalog, tableUrl, targetFileRows: 1_000_000, partitionSp
 
 A rewrite is not retried on a concurrent commit (it would risk dropping rows another writer appended meanwhile); on conflict it throws and should be re-run against fresh metadata.
 
-Like a rewrite, an upsert is not retried: its deletes are bound to the snapshot it scanned, so on conflict it throws and should be re-run. A rejected REST commit (409/412) releases its staged files if the resolver supports deletion. An ambiguous commit retains them. An optional `matchFilter` bounds the scan of existing data manifests and files. Use it only when all previous rows with the incoming keys are known to satisfy the predicate, for example when the event timestamp is immutable. Join columns must be top-level `int`, `long`, or `string` fields.
+An upsert makes one commit attempt by default. For a REST catalog, pass `maxRetries: 2` to allow up to two retries on commit conflicts, subject to the table’s `commit.retry.*` policy. Each retry reloads the table and recomputes matching rows and position deletes. A rejected REST commit (409/412) releases its staged files if the resolver supports deletion. An ambiguous commit retains them. An optional `matchFilter` bounds the scan of existing data manifests and files. Use it only when all previous rows with the incoming keys are known to satisfy the predicate, for example when the event timestamp is immutable. Join columns must be top-level `int`, `long`, or `string` fields.
 
 ### Manifest maintenance
 
