@@ -1,10 +1,10 @@
 import { parquetMetadata } from 'hyparquet'
 import { describe, expect, it, vi } from 'vitest'
 import { fileCatalog } from '../../src/catalog/file.js'
-import { stringifyIcebergJson } from '../../src/json.js'
+import { parseIcebergJson, stringifyIcebergJson } from '../../src/json.js'
 import { icebergManifestList, icebergManifests } from '../../src/manifest.js'
 import { icebergRead } from '../../src/read.js'
-import { fileCatalogCommit } from '../../src/write/commit.js'
+import { applyUpdates, fileCatalogCommit } from '../../src/write/commit.js'
 import { writeParquet } from '../../src/write/parquet.js'
 import { writeManifestFile } from '../../src/write/rewrite-manifests.js'
 import { buildSnapshotUpdate } from '../../src/write/snapshot.js'
@@ -287,7 +287,56 @@ describe('icebergUpsert', () => {
     expect(await icebergRead({ tableUrl, metadata: m2, resolver })).toEqual([{ id: 1n, name: 'a' }, { id: 2n, name: 'c' }])
   })
 
-  it.each([409, 412, 500])('cleans only definitively rejected REST writes (HTTP %d)', async status => {
+  it.each([409, 412])('rescans the winning snapshot on a REST commit conflict (HTTP %d)', async status => {
+    const tableUrl = 'http://test/upsert-retry'
+    const { resolver } = memResolver()
+    const catalog = fileCatalog({ resolver })
+    const empty = await icebergCreateTable({ catalog, tableUrl, schema })
+    const concurrent = await icebergAppend({ catalog, tableUrl, records: [{ id: 1n, name: 'concurrent' }] })
+    const fetch = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(stringifyIcebergJson({ metadata: empty })))
+      .mockResolvedValueOnce(new Response('', { status }))
+      .mockResolvedValueOnce(new Response(stringifyIcebergJson({ metadata: concurrent })))
+      .mockImplementationOnce((_, init) => {
+        const { updates } = parseIcebergJson(String(init?.body))
+        return Promise.resolve(new Response(stringifyIcebergJson({ metadata: applyUpdates(concurrent, updates) })))
+      })
+    try {
+      const metadata = await icebergUpsert({
+        catalog: { type: 'rest', url: 'http://catalog', prefix: '', defaults: {}, overrides: {} },
+        namespace: 'test', table: 'upsert', resolver, maxRetries: 1, records: [{ id: 1n, name: 'replacement' }],
+      })
+      expect(fetch).toHaveBeenCalledTimes(4)
+      expect(await icebergRead({ tableUrl, metadata, resolver })).toEqual([{ id: 1n, name: 'replacement' }])
+    } finally {
+      fetch.mockRestore()
+    }
+  })
+
+  it.each([[1, 3], [3, 1]])('honors caller and table retry limits (%i, %i)', async (maxRetries, tableRetries) => {
+    const tableUrl = 'http://test/upsert-limit'
+    const { resolver, files } = memResolver()
+    const metadata = await icebergCreateTable({
+      catalog: fileCatalog({ resolver }), tableUrl, schema,
+      properties: { 'commit.retry.num-retries': String(tableRetries), 'commit.retry.min-wait-ms': '0' },
+    })
+    const before = [...files.keys()]
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation((_, init) => Promise.resolve(
+      init?.method === 'POST' ? new Response('', { status: 412 }) : new Response(stringifyIcebergJson({ metadata }))
+    ))
+    try {
+      await expect(icebergUpsert({
+        catalog: { type: 'rest', url: 'http://catalog', prefix: '', defaults: {}, overrides: {} },
+        namespace: 'test', table: 'upsert', resolver, maxRetries, records: [{ id: 1n, name: 'new' }],
+      })).rejects.toMatchObject({ status: 412 })
+      expect(fetch).toHaveBeenCalledTimes(4)
+      expect([...files.keys()]).toEqual(before)
+    } finally {
+      fetch.mockRestore()
+    }
+  })
+
+  it.each([409, 412, 500, 504])('cleans only definitively rejected REST writes (HTTP %d)', async status => {
     const tableUrl = 'http://test/upsert-rest'
     const { resolver, files } = memResolver()
     const catalog = fileCatalog({ resolver })
@@ -302,7 +351,7 @@ describe('icebergUpsert', () => {
     try {
       await expect(icebergUpsert({
         catalog: { type: 'rest', url: 'http://catalog', prefix: '', defaults: {}, overrides: {} },
-        namespace: 'test', table: 'upsert', resolver, records: [{ id: 1n, name: 'new' }],
+        namespace: 'test', table: 'upsert', resolver, maxRetries: status >= 500 ? 2 : undefined, records: [{ id: 1n, name: 'new' }],
       })).rejects.toMatchObject({ status })
       expect(before.every(path => files.has(path))).toBe(true)
       if (status === 409) expect([...files.keys()]).toEqual(before)
