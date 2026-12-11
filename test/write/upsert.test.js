@@ -287,13 +287,16 @@ describe('icebergUpsert', () => {
     expect(await icebergRead({ tableUrl, metadata: m2, resolver })).toEqual([{ id: 1n, name: 'a' }, { id: 2n, name: 'c' }])
   })
 
-  it.each([409, 500])('cleans only definitively rejected REST writes (HTTP %d)', async status => {
+  it.each([409, 412, 500])('cleans only definitively rejected REST writes (HTTP %d)', async status => {
     const tableUrl = 'http://test/upsert-rest'
     const { resolver, files } = memResolver()
     const catalog = fileCatalog({ resolver })
     await icebergCreateTable({ catalog, tableUrl, schema })
     const metadata = await icebergAppend({ catalog, tableUrl, records: [{ id: 1n, name: 'old' }] })
     const before = [...files.keys()]
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const error = new Error('delete failed')
+    if (status === 412) vi.spyOn(resolver, 'deleter').mockRejectedValueOnce(error)
     const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(stringifyIcebergJson({ metadata })))
       .mockResolvedValueOnce(new Response('', { status }))
     try {
@@ -303,9 +306,15 @@ describe('icebergUpsert', () => {
       })).rejects.toMatchObject({ status })
       expect(before.every(path => files.has(path))).toBe(true)
       if (status === 409) expect([...files.keys()]).toEqual(before)
+      else if (status === 412) {
+        const remaining = [...files.keys()].filter(path => !before.includes(path))
+        expect(remaining).toHaveLength(1)
+        expect(warn).toHaveBeenCalledWith('icebergUpsert: failed to delete rejected file', remaining[0], error)
+      }
       else expect(files.size).toBeGreaterThan(before.length)
       expect(await icebergRead({ tableUrl, metadata, resolver })).toEqual([{ id: 1n, name: 'old' }])
     } finally {
+      warn.mockRestore()
       fetch.mockRestore()
     }
   })

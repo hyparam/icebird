@@ -206,7 +206,13 @@ export async function icebergUpsert({ catalog, namespace, table, tableUrl, resol
   } catch (error) {
     const deleter = ctx.resolver?.deleter
     if (catalog.type === 'rest' && deleter && isCommitConflict(error)) {
-      await Promise.all(staged.writtenFiles.map(path => deleter(path)))
+      await Promise.all(staged.writtenFiles.map(async path => {
+        try {
+          await deleter(path)
+        } catch (cleanupError) {
+          console.warn('icebergUpsert: failed to delete rejected file', path, cleanupError)
+        }
+      }))
     }
     throw error
   }
