@@ -91,3 +91,13 @@ export function uuid4() {
     return v.toString(16)
   })
 }
+
+/**
+ * Percent-encode each segment of a path, keeping the `/` separators.
+ *
+ * @param {string} path
+ * @returns {string}
+ */
+export function encodePath(path) {
+  return path.split('/').map(encodeURIComponent).join('/')
+}

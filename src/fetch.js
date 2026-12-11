@@ -5,7 +5,7 @@ import { avroRead } from './avro/avro.read.js'
 import { avroMetadata } from './avro/avro.metadata.js'
 import { isDeletionVector } from './delete.js'
 import { puffinReadDeletionVector } from './puffin/puffin.js'
-import { sanitize } from './utils.js'
+import { encodePath, sanitize } from './utils.js'
 
 const SMALL_PARQUET_FILE_SIZE = 8 * 1024 * 1024
 const SMALL_PARQUET_FOOTER_SIZE = 128 * 1024
@@ -43,22 +43,10 @@ export function translateS3Url(url) {
     }
     const bucket = rest.slice(0, slashIndex)
     const key = rest.slice(slashIndex + 1)
-    return `https://${bucket}.s3.amazonaws.com/${s3KeyToUrlPath(key)}`
+    // s3:// keys are raw: a `%3A` in a partition path is literal, so encode it.
+    return `https://${bucket}.s3.amazonaws.com/${encodePath(key)}`
   }
   return url
-}
-
-/**
- * Percent-encodes an S3 object key for use as a URL path, keeping the `/`
- * separators. An `s3://` location holds the key as-is, and Iceberg writers
- * escape partition values in paths (`ts=2024-01-01T12%3A30%3A00`), so a `%`
- * in the key is a literal character that S3 would otherwise decode.
- *
- * @param {string} key
- * @returns {string}
- */
-export function s3KeyToUrlPath(key) {
-  return key.split('/').map(encodeURIComponent).join('/')
 }
 
 /**

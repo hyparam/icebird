@@ -1,6 +1,6 @@
 import { ByteWriter } from 'hyparquet-writer'
-import { s3KeyToUrlPath } from './fetch.js'
 import { signRequest as sigV4SignRequest } from './sigv4.js'
+import { encodePath } from './utils.js'
 
 /**
  * @import {Resolver} from '../src/types.js'
@@ -47,7 +47,8 @@ export function s3SignedResolver({
     const slash = rest.indexOf('/')
     if (slash === -1) throw new Error(`invalid S3 URL: ${url}`)
     const bucket = rest.slice(0, slash)
-    const key = s3KeyToUrlPath(rest.slice(slash + 1))
+    // s3:// keys are raw: a `%3A` in a partition path is literal, so encode it.
+    const key = encodePath(rest.slice(slash + 1))
     if (ep) {
       if (pathStyle) return `${ep.origin}${ep.pathname}${bucket}/${key}`
       return `${ep.protocol}//${bucket}.${ep.host}/${key}`
