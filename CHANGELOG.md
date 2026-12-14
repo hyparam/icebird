@@ -1,5 +1,11 @@
 # Icebird Changelog
 
+## [0.10.7]
+ - Write decimals as int32 or int64 in Parquet when precision allows
+ - Fix day transform partition values to be typed as date
+ - Accept whitespace around type string parameters, such as `decimal(10, 2)`
+ - Skip unused Parquet pages when reading sparse string selections
+
 ## [0.10.6]
  - Add `matchFilter` option to `icebergUpsert` to limit the scan for existing rows
  - Delete staged files when a REST catalog rejects an upsert with a conflict
