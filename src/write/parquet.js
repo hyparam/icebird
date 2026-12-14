@@ -237,10 +237,15 @@ function icebergTypeToParquetFields(name, type, required, fieldId) {
   const decimal = parseDecimalType(type)
   if (decimal) {
     const { precision, scale } = decimal
+    // Iceberg stores decimals as int32 up to precision 9, int64 up to 18, and
+    // as the minimum-width fixed above that.
+    /** @type {Pick<SchemaElement, 'type' | 'type_length'>} */
+    const physical = precision <= 9 ? { type: 'INT32' }
+      : precision <= 18 ? { type: 'INT64' }
+        : { type: 'FIXED_LEN_BYTE_ARRAY', type_length: decimalRequiredBytes(precision) }
     return [{
       name,
-      type: 'FIXED_LEN_BYTE_ARRAY',
-      type_length: decimalRequiredBytes(precision),
+      ...physical,
       converted_type: 'DECIMAL',
       logical_type: { type: 'DECIMAL', precision, scale },
       precision,
