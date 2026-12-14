@@ -112,6 +112,35 @@ describe('Avro round-trip', () => {
     expect(round[0].ts.getTime()).toBe(ts.getTime())
   })
 
+  it('preserves day ordinals outside the Date range across rewrites', () => {
+    /**
+     * @param {AvroType} type
+     * @param {any[]} records
+     * @returns {any[]}
+     */
+    function roundTrip(type, records) {
+      const writer = new ByteWriter()
+      avroWrite({
+        writer, records,
+        schema: { type: 'record', name: 'partition', fields: [{ name: 'day', type: ['null', type] }] },
+      })
+      const reader = { view: writer.view, offset: 0 }
+      return avroRead({ reader, ...avroMetadata(reader) })
+    }
+
+    const days = [-100000001, -100000000, 100000000, 100000001]
+    const legacy = roundTrip('int', days.map(day => ({ day })))
+    const date = /** @type {const} */ ({ type: 'int', logicalType: 'date' })
+    const rewritten = roundTrip(date, legacy)
+    expect(rewritten).toEqual([
+      { day: -100000001 },
+      { day: new Date(-100000000 * 86400000) },
+      { day: new Date(100000000 * 86400000) },
+      { day: 100000001 },
+    ])
+    expect(roundTrip(date, rewritten)).toEqual(rewritten)
+  })
+
   it('logical decimal', () => {
     /** @type {AvroType} */
     const schema = {
