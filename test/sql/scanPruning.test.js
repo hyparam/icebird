@@ -29,10 +29,11 @@ function isDataUrl(url) {
  * of distinct data files opened.
  *
  * @param {Resolver} inner
- * @returns {{ resolver: Resolver, dataBytes: () => number, dataFilesRead: () => number }}
+ * @returns {{ resolver: Resolver, dataBytes: () => number, dataReads: () => number, dataFilesRead: () => number }}
  */
 function countingResolver(inner) {
   let dataBytes = 0
+  let dataReads = 0
   /** @type {Set<string>} */
   const dataFiles = new Set()
   /** @type {Resolver} */
@@ -44,6 +45,7 @@ function countingResolver(inner) {
       return {
         byteLength: r.byteLength,
         slice(s, e) {
+          dataReads++
           dataBytes += (e ?? r.byteLength) - (s ?? 0)
           return r.slice(s, e)
         },
@@ -52,7 +54,7 @@ function countingResolver(inner) {
     writer: inner.writer ? inner.writer.bind(inner) : undefined,
     deleter: inner.deleter ? inner.deleter.bind(inner) : undefined,
   }
-  return { resolver, dataBytes: () => dataBytes, dataFilesRead: () => dataFiles.size }
+  return { resolver, dataBytes: () => dataBytes, dataReads: () => dataReads, dataFilesRead: () => dataFiles.size }
 }
 
 /**
@@ -209,15 +211,18 @@ describe('#21 row-group pruning (readDataFile)', () => {
    * @param {number} opts.rowGroupSize
    * @param {boolean} opts.statistics
    * @param {number} [opts.payloadBytes]
-   * @returns {{ resolver: Resolver, dataBytes: () => number, dataEntry: ManifestEntry, metadata: TableMetadata, schema: Schema, count: number }}
+   * @param {number} [opts.payloadCardinality] distinct payload values, defaults to count
+   * @param {boolean} [opts.offsetIndex]
+   * @param {number} [opts.pageSize]
+   * @returns {{ resolver: Resolver, dataBytes: () => number, dataReads: () => number, dataEntry: ManifestEntry, metadata: TableMetadata, schema: Schema, count: number }}
    */
-  function writeFile({ count, rowGroupSize, statistics, payloadBytes = 0 }) {
+  function writeFile({ count, rowGroupSize, statistics, payloadBytes = 0, payloadCardinality = count, offsetIndex, pageSize }) {
     const schema = payloadBytes > 0 ? schemaVP : schemaV
     const values = []
     const payloads = []
     for (let i = 0; i < count; i++) {
       values.push(i)
-      if (payloadBytes > 0) payloads.push(String(i).padEnd(payloadBytes, 'x'))
+      if (payloadBytes > 0) payloads.push(String(i % payloadCardinality).padEnd(payloadBytes, 'x'))
     }
     /** @type {ColumnSource[]} */
     const columnData = [{ name: 'v', data: values }]
@@ -237,6 +242,8 @@ describe('#21 row-group pruning (readDataFile)', () => {
       schema: parquetSchema,
       kvMetadata: [{ key: 'iceberg.schema', value: JSON.stringify(schema) }],
       codec: 'UNCOMPRESSED',
+      offsetIndex,
+      pageSize,
       statistics,
       rowGroupSize,
     })
@@ -254,7 +261,7 @@ describe('#21 row-group pruning (readDataFile)', () => {
         }
       },
     }
-    const { resolver, dataBytes } = countingResolver(inner)
+    const { resolver, dataBytes, dataReads } = countingResolver(inner)
     /** @type {ManifestEntry} */
     const dataEntry = {
       status: 1,
@@ -285,7 +292,7 @@ describe('#21 row-group pruning (readDataFile)', () => {
       'sort-orders': [{ 'order-id': 0, fields: [] }],
       'default-sort-order-id': 0,
     }
-    return { resolver, dataBytes, dataEntry, metadata, schema, count }
+    return { resolver, dataBytes, dataReads, dataEntry, metadata, schema, count }
   }
 
   /**
@@ -362,6 +369,151 @@ describe('#21 row-group pruning (readDataFile)', () => {
     expect(payloads).toHaveLength(1)
     expect(payloads[0]).toMatch(/^7x/)
     expect(selective.dataBytes()).toBeLessThan(full.dataBytes() / 2)
+  })
+
+  /**
+   * @param {boolean} offsetIndex
+   * @returns {Promise<{select: (positions: number[]) => Promise<number[]>, dataBytes: () => number}>}
+   */
+  async function sparsePayloadFixture(offsetIndex) {
+    const f = writeFile({
+      count: 4096, rowGroupSize: 2048, statistics: true, payloadBytes: 1024, pageSize: 64 * 1024, offsetIndex,
+    })
+    const batches = readDataFileBatches({
+      dataEntry: f.dataEntry,
+      schema: f.schema,
+      metadata: f.metadata,
+      resolver: f.resolver,
+      fields: [{ id: 2, name: 'payload', dataType: { type: 'string' }, nullable: true }],
+      fileRowStart: 2100,
+      fileRowEnd: 4000,
+    })
+    const { value: batch } = await batches.next()
+    if (!batch) throw new Error('missing batch')
+
+    /**
+     * @param {number[]} positions
+     * @returns {Promise<number[]>}
+     */
+    async function select(positions) {
+      const vectorSelection = new Uint32Array(positions)
+      const vector = await readBatchColumn({
+        batch,
+        columnIndex: 0,
+        selection: { type: 'indices', indices: vectorSelection, length: batch.selection.length },
+      })
+      return positions.map((_, i) => parseInt(String(valueAt(vector, i)), 10))
+    }
+    return { select, dataBytes: f.dataBytes }
+  }
+
+  it('keeps the original row offset while overlapping column reads resolve', async () => {
+    const { select } = await sparsePayloadFixture(true)
+    const results = await Promise.all([
+      select([100, 101]),
+      select([101]),
+      select([900]),
+      select([0, 1800]),
+    ])
+    expect(results).toEqual([[2200, 2201], [2201], [3000], [2100, 3900]])
+  })
+
+  it('skips indexed payload pages and reads a skipped gap only when requested', async () => {
+    const { select, dataBytes } = await sparsePayloadFixture(true)
+    expect(await select([0, 0, 1800])).toEqual([2100, 2100, 3900])
+    const bytes = dataBytes()
+    expect(bytes).toBeLessThan(512 * 1024)
+    expect(await select([1800])).toEqual([3900])
+    expect(dataBytes()).toBe(bytes)
+    expect(await select([900])).toEqual([3000])
+    expect(dataBytes()).toBeGreaterThan(bytes)
+    expect(await select([1800, 0])).toEqual([3900, 2100])
+  })
+
+  it('reuses one covering range when the payload has no offset index', async () => {
+    const { select, dataBytes } = await sparsePayloadFixture(false)
+    expect(await select([0, 0, 1800])).toEqual([2100, 2100, 3900])
+    const bytes = dataBytes()
+    expect(bytes).toBeGreaterThan(1024 * 1024)
+    expect(await select([1800])).toEqual([3900])
+    expect(await select([900])).toEqual([3000])
+    expect(await select([1800, 0])).toEqual([3900, 2100])
+    expect(dataBytes()).toBe(bytes)
+  })
+
+  it('reuses the filter decode instead of sparse reads for a filtered payload', async () => {
+    const f = writeFile({
+      count: 4096, rowGroupSize: 4096, statistics: true, payloadBytes: 1024, pageSize: 64 * 1024, offsetIndex: true,
+    })
+    const wanted = [0, 3900].map(i => String(i).padEnd(1024, 'x'))
+    const batches = readDataFileBatches({
+      dataEntry: f.dataEntry,
+      schema: f.schema,
+      metadata: f.metadata,
+      resolver: f.resolver,
+      fields: [{ id: 2, name: 'payload', dataType: { type: 'string' }, nullable: true }],
+      filter: { payload: { $in: wanted } },
+      applyFilter: true,
+    })
+    const { value: batch } = await batches.next()
+    if (!batch) throw new Error('missing batch')
+    expect(batch.selection).toMatchObject({ type: 'indices' })
+    const before = f.dataReads()
+    const vector = await readBatchColumn({ batch, columnIndex: 0, selection: batch.selection })
+    expect([0, 1].map(i => parseInt(String(valueAt(vector, i)), 10))).toEqual([0, 3900])
+    expect(f.dataReads()).toBe(before)
+  })
+
+  it('caps sparse payload reads at four spans even with six large gaps', async () => {
+    const f = writeFile({ count: 4096, rowGroupSize: 4096, statistics: true, payloadBytes: 1024, pageSize: 32 * 1024 })
+    const positions = [0, 640, 1280, 1920, 2560, 3200, 3840]
+    const batches = readDataFileBatches({
+      dataEntry: f.dataEntry,
+      schema: f.schema,
+      metadata: f.metadata,
+      resolver: f.resolver,
+      fields: [{ id: 2, name: 'payload', dataType: { type: 'string' }, nullable: true }],
+    })
+    const { value: batch } = await batches.next()
+    if (!batch) throw new Error('missing batch')
+    const before = f.dataReads()
+    const vector = await readBatchColumn({
+      batch,
+      columnIndex: 0,
+      selection: { type: 'indices', indices: new Uint32Array(positions), length: f.count },
+    })
+    expect(positions.map((_, i) => parseInt(String(valueAt(vector, i)), 10))).toEqual(positions)
+    // Four data ranges plus at most one offset index.
+    expect(f.dataReads() - before).toBeLessThanOrEqual(5)
+    expect(f.dataBytes()).toBeLessThan(3 * 1024 * 1024)
+  })
+
+  it('does not split a sparse read when the gap is smaller than the dictionary', async () => {
+    // 512 distinct 4KB strings: a ~2MB dictionary and 9 bits per row, so the
+    // skipped index pages (~670KB) cost less than a second dictionary read.
+    const f = writeFile({
+      count: 700_000, rowGroupSize: 700_000, statistics: true, payloadBytes: 4096, payloadCardinality: 512,
+      pageSize: 32 * 1024, offsetIndex: true,
+    })
+    const positions = [0, 600_000]
+    const batches = readDataFileBatches({
+      dataEntry: f.dataEntry,
+      schema: f.schema,
+      metadata: f.metadata,
+      resolver: f.resolver,
+      fields: [{ id: 2, name: 'payload', dataType: { type: 'string' }, nullable: true }],
+    })
+    const { value: batch } = await batches.next()
+    if (!batch) throw new Error('missing batch')
+    const before = f.dataReads()
+    const vector = await readBatchColumn({
+      batch,
+      columnIndex: 0,
+      selection: { type: 'indices', indices: new Uint32Array(positions), length: f.count },
+    })
+    expect(positions.map((_, i) => parseInt(String(valueAt(vector, i)), 10))).toEqual([0, 600_000 % 512])
+    // One offset index and one covering range, with the dictionary read once.
+    expect(f.dataReads() - before).toBe(2)
   })
 
   it('falls back to a full decode (correctly) when row-group stats are absent', async () => {

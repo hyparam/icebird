@@ -9,6 +9,7 @@ import { fetchDeleteMaps, readParquetMetadata, urlResolver } from './fetch.js'
 import { icebergMetadata } from './metadata.js'
 import { icebergManifests, splitManifestEntries } from './manifest.js'
 import { applicablePositionDeletes, deleteFileAppliesToDataEntry } from './delete.js'
+import { readSparseColumn } from './sparse.js'
 import { equalityMatch, sanitize } from './utils.js'
 
 const DEFAULT_ROW_GROUP_CONCURRENCY = 4
@@ -579,8 +580,14 @@ export async function* readDataFileBatches({
   }
   const fileFilter = prepareFileFilter(filter, icebergToParquet, schema, partitionSpec, data_file.partition)
   const parquetFilter = fileFilter?.parquetFilter
+  // Columns decoded for the whole batch by deletes or the filter: the scan
+  // already holds them, so sparse reads would only add requests.
+  const batchDecoded = new Set(equalityDeleteColumns)
   if (applyFilter && fileFilter) {
-    for (const column of fileFilter.columns) scanColumns.add(column)
+    for (const column of fileFilter.columns) {
+      scanColumns.add(column)
+      batchDecoded.add(column)
+    }
   }
   const scan = await parquetScan({
     file,
@@ -598,9 +605,18 @@ export async function* readDataFileBatches({
   signal?.throwIfAborted()
   const positionDeletesByRange = groupPositionDeletes(scan.ranges, positionDeletes)
 
+  const groups = parquetMetadata.row_groups
+  let groupIndex = 0
+  let groupStart = 0
   for (let rangeIndex = 0; rangeIndex < scan.ranges.length; rangeIndex++) {
     const { rowStart: batchStart, rowEnd: batchEnd } = scan.ranges[rangeIndex]
     signal?.throwIfAborted()
+    while (batchStart >= groupStart + Number(groups[groupIndex].num_rows)) {
+      groupStart += Number(groups[groupIndex].num_rows)
+      groupIndex++
+    }
+    const group = groups[groupIndex]
+    const batchOffset = batchStart - groupStart
     const batchRows = batchEnd - batchStart
     let selection = await deleteSelection({
       scan,
@@ -639,10 +655,21 @@ export async function* readDataFileBatches({
             const count = selectedRows(selection)
             if (count === 0) return { type: 'values', values: [], length: 0 }
             const range = selectionRange(selection)
-            if (cachedRange && range.start >= cachedRange.start && range.end <= cachedRange.end) {
-              const vector = await cachedRange.vector
+            // Another read can replace cachedRange while the vector resolves.
+            const cached = cachedRange
+            if (cached && range.start >= cached.start && range.end <= cached.end) {
+              const vector = await cached.vector
               readSignal?.throwIfAborted()
-              return selectDecodedVector(vector, selection, cachedRange.start)
+              return selectDecodedVector(vector, selection, cached.start)
+            }
+            if (selection.type === 'indices' && field.dataType.type === 'string' && !project &&
+                !batchDecoded.has(columnName) &&
+                count > 1 && count * 2 < range.end - range.start) {
+              const values = await readSparseColumn({
+                file, scan, group, column: columnName, batchStart, batchOffset,
+                indices: selection.indices, signal: readSignal,
+              })
+              if (values) return { type: 'values', values, length: count }
             }
             const values = scan.readColumn({
               column: columnName,
