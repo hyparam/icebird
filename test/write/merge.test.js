@@ -203,7 +203,7 @@ describe('merge on commit', () => {
     ])
   })
 
-  it.each([-1, 0, 20000])('preserves deletes when only data day partitions are normalized (%s)', async day => {
+  it.each([-1, 0, 20000])('preserves deletes when merging date-encoded day partitions (%s)', async day => {
     const { resolver, lister } = memResolver()
     const catalog = fileCatalog({ resolver, lister, conditionalCommits: true })
     const tableUrl = 'http://test/merge-date-deletes'
@@ -249,7 +249,7 @@ describe('merge on commit', () => {
     expect(list.filter(m => m.content === 0)).toHaveLength(1)
     expect(list.filter(m => m.content === 1)).toEqual(manifests.filter(m => m.content === 1))
     const afterEntries = (await icebergManifests({ metadata: after, resolver })).flatMap(m => m.entries)
-    expect(afterEntries.filter(e => e.data_file.content === 0).map(e => e.data_file.partition.created_day)).toEqual([day, day])
+    expect(afterEntries.filter(e => e.data_file.content === 0).map(e => e.data_file.partition.created_day)).toEqual([created, created])
     expect(afterEntries.find(e => e.data_file.content === 1)?.data_file.partition.created_day).toEqual(created)
     expect(await icebergRead({ tableUrl, metadata: after, resolver })).toEqual([{ id: 2n, created }])
   })
@@ -315,7 +315,7 @@ describe('merge on commit', () => {
     const list = await manifestList(after, resolver)
     expect(list).toHaveLength(1)
     const [{ entries }] = await icebergManifests({ metadata: after, resolver })
-    expect(entries.map(e => e.data_file.partition.created_day)).toEqual([day ?? undefined, 1])
+    expect(entries.map(e => e.data_file.partition.created_day)).toEqual([day === null ? undefined : new Date(day * 86400000), new Date(86400000)])
     const [summary] = list[0].partitions ?? []
     expect(summary.contains_null).toBe(day === null)
     if (!summary.lower_bound || !summary.upper_bound) throw new Error('partition bounds required')

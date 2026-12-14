@@ -35,8 +35,12 @@ describe('transformResultType', () => {
     expect(transformResultType('bucket[16]', 'string')).toBe('int')
     expect(transformResultType('year', 'timestamptz')).toBe('int')
     expect(transformResultType('month', 'date')).toBe('int')
-    expect(transformResultType('day', 'timestamp')).toBe('int')
     expect(transformResultType('hour', 'timestamp')).toBe('int')
+  })
+
+  it('returns date for the day transform', () => {
+    expect(transformResultType('day', 'timestamp')).toBe('date')
+    expect(transformResultType('day', 'date')).toBe('date')
   })
 
   it('throws when a transform is not valid for the source type', () => {

@@ -110,7 +110,9 @@ function readType(reader, type) {
   } else if (typeof type === 'object' && 'logicalType' in type && type.logicalType) {
     if (type.logicalType === 'date' && type.type === 'int') {
       const value = readZigZag(reader)
-      return new Date(value * 86400000)
+      // Preserve the Avro day ordinal when JavaScript cannot represent the date.
+      const date = new Date(value * 86400000)
+      return Number.isNaN(date.getTime()) ? value : date
     } else if (type.logicalType === 'time-millis' && type.type === 'int') {
       return readZigZag(reader)
     } else if (type.logicalType === 'time-micros' && type.type === 'long') {

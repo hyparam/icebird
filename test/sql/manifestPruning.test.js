@@ -261,7 +261,7 @@ describe('manifest list pruning', () => {
     const filter = { created: { $gte: new Date(10 * DAY), $lt: new Date(11 * DAY) } }
     const filtered = await icebergManifests({ metadata, resolver, filter })
     expect(filtered.length).toBeLessThanOrEqual(4)
-    const days = filtered.flatMap(m => m.entries).map(e => Number(e.data_file.partition.created_day))
+    const days = filtered.flatMap(m => m.entries).map(e => Number(e.data_file.partition.created_day) / DAY)
     expect(days).toContain(10)
   }, 60000)
 

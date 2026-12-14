@@ -51,9 +51,10 @@ export function transformResultType(transform, sourceType) {
     return sourceType
   case 'void':
     return 'int'
+  case 'day':
+    return 'date'
   case 'year':
   case 'month':
-  case 'day':
   case 'hour':
   case 'bucket':
     return 'int'

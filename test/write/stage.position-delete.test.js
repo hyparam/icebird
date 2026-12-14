@@ -92,7 +92,7 @@ describe('Avro date-encoded day partitions', () => {
       { id: 2n, name: 'after', created: after },
     ]))
     const entries = (await icebergManifests({ metadata: updated, resolver })).flatMap(m => m.entries)
-    expect(entries.find(e => e.data_file.content === 1)?.data_file.partition.created_day).toBe(-1)
+    expect(entries.find(e => e.data_file.content === 1)?.data_file.partition.created_day).toEqual(new Date(-86400000))
     const snapshot = updated.snapshots?.find(s => s['snapshot-id'] === updated['current-snapshot-id'])
     expect(snapshot?.summary['changed-partition-count']).toBe('1')
   })
@@ -104,7 +104,7 @@ describe('Avro date-encoded day partitions', () => {
     // v3 reads also carry row lineage columns
     expect(await icebergRead({ tableUrl, metadata: deleted, resolver })).toMatchObject([{ id: 2n, name: 'after', created: after }])
     const entries = (await icebergManifests({ metadata: deleted, resolver })).flatMap(m => m.entries)
-    expect(entries.find(e => e.data_file.content === 1)?.data_file.partition.created_day).toBe(-1)
+    expect(entries.find(e => e.data_file.content === 1)?.data_file.partition.created_day).toEqual(new Date(-86400000))
   })
 
   it('rewrites one file and carries the other', async () => {
@@ -113,7 +113,7 @@ describe('Avro date-encoded day partitions', () => {
     const rewritten = await icebergRewrite({ catalog, tableUrl, files: [paths[0]] })
     expect(await icebergRead({ tableUrl, metadata: rewritten, resolver })).toHaveLength(2)
     const entries = (await icebergManifests({ metadata: rewritten, resolver })).flatMap(m => m.entries)
-    expect(entries.map(e => e.data_file.partition.created_day).sort()).toEqual([-1, 1])
+    expect(entries.map(e => Number(e.data_file.partition.created_day) / 86400000).sort()).toEqual([-1, 1])
   })
 })
 

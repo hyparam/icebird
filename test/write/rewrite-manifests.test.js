@@ -162,7 +162,7 @@ describe('icebergRewriteManifests', () => {
                 { name: 'file_format', type: 'string', 'field-id': 101 },
                 { name: 'partition', 'field-id': 102, type: {
                   type: 'record', name: 'r102', fields: [
-                    { name: 'created_day', type: ['null', 'int'], 'field-id': 1000 },
+                    { name: 'created_day', type: ['null', { type: 'int', logicalType: 'date' }], 'field-id': 1000 },
                   ],
                 } },
                 { name: 'record_count', type: 'long', 'field-id': 103 },
@@ -275,7 +275,7 @@ describe('icebergRewriteManifests', () => {
     for (let i = 0; i < list.length; i++) {
       const manifest = list[i]
       const { entries } = manifests[i]
-      const days = entries.map(e => Number(e.data_file.partition.created_day))
+      const days = entries.map(e => Number(e.data_file.partition.created_day) / DAY)
       const [summary] = manifest.partitions ?? []
       const lo = Number(deserializeValue(/** @type {Uint8Array} */ (summary.lower_bound), 'int'))
       const hi = Number(deserializeValue(/** @type {Uint8Array} */ (summary.upper_bound), 'int'))
