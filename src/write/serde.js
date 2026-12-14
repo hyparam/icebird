@@ -22,7 +22,7 @@ import { decimalToUnscaled, timestampToMicros, timestampToNanos } from './conver
 export function serializeValue(value, type) {
   const name = typeName(type)
   if (name.startsWith('decimal(')) {
-    const m = /^decimal\((\d+),\s*(\d+)\)$/.exec(name)
+    const m = /^decimal\(\s*(\d+)\s*,\s*(\d+)\s*\)$/.exec(name)
     if (!m) return undefined
     const scale = parseInt(m[2], 10)
     if (typeof value !== 'number' && typeof value !== 'bigint') return undefined
@@ -123,7 +123,7 @@ export function deserializeValue(bytes, type) {
   const name = typeName(type)
   try {
     if (name.startsWith('decimal(')) {
-      const m = /^decimal\((\d+),\s*(\d+)\)$/.exec(name)
+      const m = /^decimal\(\s*(\d+)\s*,\s*(\d+)\s*\)$/.exec(name)
       if (!m) return undefined
       const scale = parseInt(m[2], 10)
       const unscaled = twosComplementBigEndianToBigInt(bytes)

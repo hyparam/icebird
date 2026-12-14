@@ -303,7 +303,7 @@ function icebergTypeToParquetFields(name, type, required, fieldId) {
  * @returns {number | undefined}
  */
 function parseFixedType(type) {
-  const m = /^fixed\[(\d+)\]$/.exec(type)
+  const m = /^fixed\[\s*(\d+)\s*\]$/.exec(type)
   if (!m) return undefined
   return parseInt(m[1], 10)
 }

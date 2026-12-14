@@ -231,7 +231,7 @@ function icebergTypeToAvro(type, fieldId) {
       scale: decimal.scale,
     }
   }
-  const fixed = /^fixed\[(\d+)\]$/.exec(name)
+  const fixed = /^fixed\[\s*(\d+)\s*\]$/.exec(name)
   if (fixed) {
     return {
       type: 'fixed',
@@ -291,7 +291,7 @@ function coerceForAvro(value, type) {
       `decimal(${decimal.precision},${decimal.scale}) partition value`
     )
   }
-  const fixed = /^fixed\[(\d+)\]$/.exec(name)
+  const fixed = /^fixed\[\s*(\d+)\s*\]$/.exec(name)
   if (fixed) {
     const bytes = toUint8Array(value)
     const expected = parseInt(fixed[1], 10)
