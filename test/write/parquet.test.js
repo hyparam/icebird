@@ -91,36 +91,44 @@ describe('writeParquet', () => {
     expect(meta.schema.find(s => s.name === 'score')?.field_id).toBe(3)
   })
 
-  it('writes a fixed-len-byte-array DECIMAL with computed type_length', async () => {
+  it('writes DECIMAL as int32, int64, or minimum-width fixed by precision', async () => {
     const writer = new ByteWriter()
     /** @type {Schema} */
     const decSchema = {
       type: 'struct',
       'schema-id': 0,
       fields: [
-        { id: 1, name: 'price', required: false, type: 'decimal(10, 2)' },
-        { id: 2, name: 'big', required: false, type: 'decimal(38,0)' },
+        { id: 1, name: 'small', required: false, type: 'decimal(9, 2)' },
+        { id: 2, name: 'price', required: false, type: 'decimal(18, 2)' },
+        { id: 3, name: 'wide', required: false, type: 'decimal(19, 2)' },
+        { id: 4, name: 'big', required: false, type: 'decimal(38,0)' },
       ],
     }
-    writeParquet({
-      writer,
-      schema: decSchema,
-      records: [{ price: 9.99, big: 100 }, { price: -5, big: 0 }],
-    })
+    const records = [
+      { small: 9.99, price: 9.99, wide: 9.99, big: 100 },
+      { small: -5, price: -5, wide: -5, big: 0 },
+      { small: null, price: null, wide: null, big: null },
+    ]
+    writeParquet({ writer, schema: decSchema, records })
     const file = writer.getBuffer()
     const meta = parquetMetadata(file)
+    const small = meta.schema.find(s => s.name === 'small')
+    expect(small).toMatchObject({ type: 'INT32', converted_type: 'DECIMAL', precision: 9, scale: 2 })
+    expect(small?.type_length).toBeUndefined()
     const price = meta.schema.find(s => s.name === 'price')
-    expect(price).toMatchObject({
+    expect(price).toMatchObject({ type: 'INT64', converted_type: 'DECIMAL', precision: 18, scale: 2 })
+    expect(price?.type_length).toBeUndefined()
+    expect(meta.schema.find(s => s.name === 'wide')).toMatchObject({
       type: 'FIXED_LEN_BYTE_ARRAY',
-      type_length: 5, // ceil(P*log2(10)/8) for P=10
+      type_length: 9, // minimum bytes for P=19
       converted_type: 'DECIMAL',
-      precision: 10,
+      precision: 19,
       scale: 2,
     })
-    expect(meta.schema.find(s => s.name === 'big')?.type_length).toBe(16)
+    expect(meta.schema.find(s => s.name === 'big')).toMatchObject({ type: 'FIXED_LEN_BYTE_ARRAY', type_length: 16 })
 
     const rows = await parquetReadObjects({ file, compressors })
-    expect(rows).toEqual([{ price: 9.99, big: 100 }, { price: -5, big: 0 }])
+    expect(rows).toEqual(records)
   })
 
   it('writes v3 primitive parquet types', async () => {
