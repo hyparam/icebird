@@ -219,10 +219,14 @@ describe('#21 row-group pruning (readDataFile)', () => {
   function writeFile({ count, rowGroupSize, statistics, payloadBytes = 0, payloadCardinality = count, offsetIndex, pageSize }) {
     const schema = payloadBytes > 0 ? schemaVP : schemaV
     const values = []
+    /** @type {string[]} */
     const payloads = []
     for (let i = 0; i < count; i++) {
       values.push(i)
-      if (payloadBytes > 0) payloads.push(String(i % payloadCardinality).padEnd(payloadBytes, 'x'))
+      if (payloadBytes > 0) {
+        // Reuse each distinct string so a large dictionary test only pads it once.
+        payloads.push(i < payloadCardinality ? String(i).padEnd(payloadBytes, 'x') : payloads[i % payloadCardinality])
+      }
     }
     /** @type {ColumnSource[]} */
     const columnData = [{ name: 'v', data: values }]
