@@ -325,6 +325,42 @@ describe('icebergCreate + icebergStageAppend + icebergRead round-trip', () => {
     expect(read).toEqual(records)
   })
 
+  it('accepts whitespace around type string parameters', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1700000000000)
+    const tableUrl = 'http://test/type-whitespace'
+    const { resolver } = memResolver()
+
+    /** @type {Schema} */
+    const schema = {
+      type: 'struct',
+      'schema-id': 0,
+      fields: [
+        { id: 1, name: 'id', required: true, type: 'long' },
+        { id: 2, name: 'price', required: false, type: /** @type {any} */ ('decimal( 10 , 2 )') },
+        { id: 3, name: 'sig', required: false, type: /** @type {any} */ ('fixed[ 4 ]') },
+      ],
+    }
+    const partitionSpec = {
+      'spec-id': 0,
+      fields: [
+        { 'source-id': 2, 'field-id': 1000, name: 'price', transform: /** @type {const} */ ('identity') },
+        { 'source-id': 3, 'field-id': 1001, name: 'sig', transform: /** @type {const} */ ('identity') },
+      ],
+    }
+
+    const created = await icebergCreate({ tableUrl, resolver, schema, partitionSpec })
+    const records = [
+      { id: 1n, price: 9.99, sig: new Uint8Array([1, 2, 3, 4]) },
+      { id: 2n, price: -5, sig: new Uint8Array([5, 6, 7, 8]) },
+    ]
+
+    const staged = await icebergStageAppend({ tableUrl, metadata: created, records, resolver })
+    const committed = await fileCatalogCommit({ tableUrl, metadata: created, staged, resolver })
+
+    const read = await icebergRead({ tableUrl, metadata: committed, resolver })
+    expect(read.sort((a, b) => Number(a.id - b.id))).toEqual(records)
+  })
+
   it('round-trips null values in optional fields', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(1700000000000)
     const tableUrl = 'http://test/nulls'

@@ -10,7 +10,7 @@
  * @returns {{ precision: number, scale: number } | undefined}
  */
 export function parseDecimalType(type) {
-  const m = /^decimal\((\d+),\s*(\d+)\)$/.exec(type)
+  const m = /^decimal\(\s*(\d+)\s*,\s*(\d+)\s*\)$/.exec(type)
   if (!m) return undefined
   return { precision: parseInt(m[1], 10), scale: parseInt(m[2], 10) }
 }

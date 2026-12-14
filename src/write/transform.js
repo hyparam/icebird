@@ -215,7 +215,7 @@ function bucketBytes(value, sourceType) {
  * @returns {Uint8Array}
  */
 function decimalToUnscaledBytes(value, decimalType) {
-  const m = /^decimal\((\d+),\s*(\d+)\)$/.exec(decimalType)
+  const m = /^decimal\(\s*(\d+)\s*,\s*(\d+)\s*\)$/.exec(decimalType)
   if (!m) throw new Error(`bucket transform: invalid decimal type ${decimalType}`)
   const scale = parseInt(m[2], 10)
   const unscaled = decimalToUnscaled(value, scale)
@@ -240,7 +240,7 @@ function decimalToUnscaledBytes(value, decimalType) {
 function truncateTransform(value, sourceType, w) {
   const t = typeName(sourceType)
   if (t.startsWith('decimal(')) {
-    const m = /^decimal\((\d+),\s*(\d+)\)$/.exec(t)
+    const m = /^decimal\(\s*(\d+)\s*,\s*(\d+)\s*\)$/.exec(t)
     if (!m) throw new Error(`truncate transform: invalid decimal type ${t}`)
     const scale = parseInt(m[2], 10)
     const unscaled = decimalToUnscaled(value, scale)
