@@ -1,5 +1,8 @@
 # Icebird Changelog
 
+## [0.10.8]
+ - Bump dependencies
+
 ## [0.10.7]
  - Write decimals as int32 or int64 in Parquet when precision allows
  - Fix day transform partition values to be typed as date
