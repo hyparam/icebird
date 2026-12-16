@@ -138,6 +138,16 @@ For incremental consumption, Icebird also exports
 row objects without collecting the entire output. It honors the signal
 supplied to `icebergQuery`; breaking iteration closes the source.
 
+### Optional row pruning
+
+Pass `candidateRows` to `icebergDataSource` to consult an external index.
+Filtered prepared scans call it lazily with `{ filePath, fileSize, rowCount,
+filter, signal }` after manifest pruning. Return sorted, disjoint physical
+`{ rowStart, rowEnd }` ranges (zero-based, exclusive end), an empty array
+to skip a file, or `undefined` to scan normally. Async callbacks are supported.
+Include every possible match. Icebird applies deletes and the engine still
+checks the full predicate. Other scan paths can ignore this optimization.
+
 ## Amazon S3 Tables
 
 Read-only support for [Amazon S3 Tables](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-tables.html) lives in the optional `icebird/s3tables` subpath. The main `icebird` export has **no AWS dependency**, and requests are signed with icebird's own SigV4 implementation. The only optional dependency is `@aws-sdk/credential-providers`, used to resolve the default AWS credential chain — and even that is imported lazily, so passing explicit credentials needs no AWS SDK at all.

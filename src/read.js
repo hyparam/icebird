@@ -451,6 +451,7 @@ export async function* readDataFile({
  * them. Later WHERE and LIMIT selections compose over that delete selection
  * without losing absolute file positions.
  *
+ * @import {CandidateRanges} from '../src/types.js'
  * @import {AsyncBatch, ColumnVector, Field as BatchField, RowSelection, SqlPrimitive} from 'squirreling'
  * @param {object} options
  * @param {ManifestEntry} options.dataEntry
@@ -461,6 +462,7 @@ export async function* readDataFile({
  * @param {Map<string, Array<{deleteEntry: ManifestEntry, positions: Set<bigint>}>>} [options.positionDeletesMap]
  * @param {Array<{deleteEntry: ManifestEntry, rows: Record<string, any>[]}>} [options.equalityDeleteGroups]
  * @param {ParquetQueryFilter} [options.filter] - Conservative pruning predicate keyed by Iceberg field name. Exact matching remains in the query engine.
+ * @param {CandidateRanges} [options.candidateRanges] - Physical row ranges that may satisfy the residual predicate.
  * @param {number} [options.fileRowStart] - First physical row to read.
  * @param {number} [options.fileRowEnd] - Exclusive physical row bound.
  * @param {boolean} [options.applyFilter] - Match the converted filter as well as pruning.
@@ -473,6 +475,7 @@ export async function* readDataFileBatches({
   metadata,
   resolver,
   fields,
+  candidateRanges,
   fileRowStart = 0,
   fileRowEnd,
   applyFilter = false,
@@ -483,6 +486,7 @@ export async function* readDataFileBatches({
 }) {
   const { data_file, partition_spec_id } = dataEntry
   signal?.throwIfAborted()
+  if (candidateRanges?.length === 0) return
 
   const partitionSpec = metadata['partition-specs'].find(s => s['spec-id'] === partition_spec_id)
   const requestedFields = fields.map(requested => {
@@ -496,7 +500,7 @@ export async function* readDataFileBatches({
     deleteFileAppliesToDataEntry(dataEntry, group.deleteEntry, metadata, 'equality'))
   // No payload reads are needed when every demanded field is proven constant.
   // Exact matching stays in the engine; equality deletes still need key reads.
-  if (!applyFilter && applicableEqualityGroups.length === 0) {
+  if (!candidateRanges && !applyFilter && applicableEqualityGroups.length === 0) {
     const batch = constantBatch(data_file, constants, fileRowStart, fileRowEnd, positionDeletes)
     if (batch) {
       if (batch.selection.length > 0) yield batch
@@ -606,6 +610,7 @@ export async function* readDataFileBatches({
   const positionDeletesByRange = groupPositionDeletes(scan.ranges, positionDeletes)
 
   const groups = parquetMetadata.row_groups
+  let candidate = 0
   let groupIndex = 0
   let groupStart = 0
   for (let rangeIndex = 0; rangeIndex < scan.ranges.length; rangeIndex++) {
@@ -618,7 +623,16 @@ export async function* readDataFileBatches({
     const group = groups[groupIndex]
     const batchOffset = batchStart - groupStart
     const batchRows = batchEnd - batchStart
+    // Both scans advance in physical order. Discard empty intersections
+    // before fetching equality keys or any deferred payload columns.
+    if (candidateRanges) {
+      while (candidate < candidateRanges.length && candidateRanges[candidate].rowEnd <= batchStart) candidate++
+      if (candidate === candidateRanges.length) return
+      if (candidateRanges[candidate].rowStart >= batchEnd) continue
+    }
     let selection = await deleteSelection({
+      candidateRanges,
+      candidate,
       scan,
       rowStart: batchStart,
       rowEnd: batchEnd,
@@ -851,6 +865,8 @@ function groupPositionDeletes(ranges, positions) {
  * deletes need no parquet data at all.
  *
  * @param {object} options
+ * @param {CandidateRanges | undefined} options.candidateRanges
+ * @param {number} options.candidate
  * @param {ParquetScan} options.scan
  * @param {number} options.rowStart
  * @param {number} options.rowEnd
@@ -862,6 +878,8 @@ function groupPositionDeletes(ranges, positions) {
  * @returns {Promise<RowSelection>}
  */
 async function deleteSelection({
+  candidateRanges,
+  candidate,
   scan,
   rowStart,
   rowEnd,
@@ -873,7 +891,11 @@ async function deleteSelection({
 }) {
   const length = rowEnd - rowStart
   if (!positionDeletes?.size && equalityDeleteGroups.length === 0) {
-    return { type: 'all', length }
+    const range = candidateRanges?.[candidate]
+    if (!range || range.rowStart <= rowStart && range.rowEnd >= rowEnd) return { type: 'all', length }
+    if (range.rowEnd >= rowEnd || (candidateRanges?.[candidate + 1]?.rowStart ?? Infinity) >= rowEnd) {
+      return { type: 'range', start: Math.max(0, range.rowStart - rowStart), end: Math.min(length, range.rowEnd - rowStart), length }
+    }
   }
 
   /** @type {Record<string, DecodedArray>} */
@@ -884,9 +906,24 @@ async function deleteSelection({
   signal?.throwIfAborted()
   const equalityColumnEntries = Object.entries(equalityColumns)
 
-  const indices = new Uint32Array(length)
+  // Sparse candidates need space only for the intersecting rows.
+  let capacity = length
+  if (candidateRanges) {
+    capacity = 0
+    for (let i = candidate; i < candidateRanges.length && candidateRanges[i].rowStart < rowEnd; i++) {
+      const range = candidateRanges[i]
+      capacity += Math.min(rowEnd, range.rowEnd) - Math.max(rowStart, range.rowStart)
+    }
+  }
+  const indices = new Uint32Array(capacity)
   let count = 0
   for (let index = 0; index < length; index++) {
+    if (candidateRanges) {
+      while (candidate < candidateRanges.length && candidateRanges[candidate].rowEnd <= rowStart + index) candidate++
+      if (candidate === candidateRanges.length) break
+      index = Math.max(index, candidateRanges[candidate].rowStart - rowStart)
+      if (index >= length) break
+    }
     let deleted = positionDeletes?.has(index) ?? false
     if (!deleted && equalityDeleteGroups.length > 0) {
       /** @type {Record<string, any>} */

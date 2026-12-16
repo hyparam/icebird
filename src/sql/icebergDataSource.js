@@ -12,7 +12,7 @@ import { pruneTopKFiles, scanTopKFiles } from './topK.js'
  * @import {AsyncDataSource, ExprNode, PrepareScan, RelationSchema, ScanOptions, ScanResults, SqlPrimitive, SqlType} from 'squirreling'
  * @import {ScanColumnResults} from 'squirreling/src/types.js'
  * @import {ParquetQueryFilter} from 'hyparquet'
- * @import {Field, Lister, Manifest, ManifestEntry, Resolver, TableMetadata} from '../../src/types.js'
+ * @import {CandidateRows, Field, Lister, Manifest, ManifestEntry, Resolver, TableMetadata} from '../../src/types.js'
  */
 
 /**
@@ -79,9 +79,10 @@ import { pruneTopKFiles, scanTopKFiles } from './topK.js'
  * @param {number | bigint} [options.snapshotId] - Optional snapshot id for time travel; defaults to the current snapshot.
  * @param {Resolver} [options.resolver] - I/O resolver (defaults to `urlResolver()`).
  * @param {Lister} [options.lister] - Directory lister, used to discover the latest metadata.
+ * @param {CandidateRows} [options.candidateRows] - Optional per-file pruning for filtered prepared batches. The engine still evaluates the full predicate.
  * @returns {Promise<IcebergAsyncDataSource>}
  */
-export async function icebergDataSource({ tableUrl, metadataFileName, metadata, snapshotId, resolver, lister }) {
+export async function icebergDataSource({ tableUrl, metadataFileName, metadata, snapshotId, resolver, lister, candidateRows }) {
   if (!tableUrl) throw new Error('tableUrl is required')
   const fetchResolver = resolver ?? urlResolver()
   const tableMetadata = metadata ?? await icebergMetadata({ tableUrl, metadataFileName, resolver: fetchResolver, lister })
@@ -274,7 +275,16 @@ export async function icebergDataSource({ tableUrl, metadataFileName, metadata, 
           }
           for (const entry of liveEntries) {
             signal?.throwIfAborted()
+            const file = entry.data_file
+            const candidateRanges = candidateRows && request.filter ? await candidateRows({
+              filePath: file.file_path,
+              fileSize: Number(file.file_size_in_bytes),
+              rowCount: Number(file.record_count),
+              filter: request.filter,
+              signal,
+            }) : undefined
             yield* readDataFileBatches({
+              candidateRanges,
               dataEntry: entry,
               schema,
               metadata: tableMetadata,
