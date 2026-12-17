@@ -9,7 +9,7 @@ import { whereToParquetFilter } from './whereFilter.js'
 import { pruneTopKFiles, scanTopKFiles } from './topK.js'
 
 /**
- * @import {AsyncDataSource, ExprNode, PrepareScan, RelationSchema, ScanOptions, ScanResults, SqlPrimitive, SqlType} from 'squirreling'
+ * @import {AsyncBatch, AsyncDataSource, ExprNode, PrepareScan, RelationSchema, ScanOptions, ScanResults, SqlPrimitive, SqlType} from 'squirreling'
  * @import {ScanColumnResults} from 'squirreling/src/types.js'
  * @import {ParquetQueryFilter} from 'hyparquet'
  * @import {CandidateRows, Field, Lister, Manifest, ManifestEntry, Resolver, TableMetadata} from '../../src/types.js'
@@ -273,8 +273,7 @@ export async function icebergDataSource({ tableUrl, metadataFileName, metadata, 
               return
             }
           }
-          for (const entry of liveEntries) {
-            signal?.throwIfAborted()
+          yield* scanFiles(liveEntries, request.limit, signal, async function* readFile(entry, signal) {
             const file = entry.data_file
             const candidateRanges = candidateRows && request.filter ? await candidateRows({
               filePath: file.file_path,
@@ -295,7 +294,7 @@ export async function icebergDataSource({ tableUrl, metadataFileName, metadata, 
               filter,
               signal,
             })
-          }
+          })
         },
       }
     },
@@ -541,4 +540,48 @@ function sqlType(type) {
   if (type === 'string') return { type: 'string' }
   if (typeof type === 'string' && DATE_TYPES.has(type)) return { type: 'date' }
   return { type: 'unknown' }
+}
+
+/**
+ * Start only the first batch of each file. Payload columns stay lazy and
+ * batches are consumed in manifest order. A pushed limit can stop the scan
+ * after one file, so widen the window only when the caller asks for more.
+ *
+ * @param {ManifestEntry[]} entries
+ * @param {number | undefined} limit
+ * @param {AbortSignal | undefined} signal
+ * @param {(entry: ManifestEntry, signal: AbortSignal) => AsyncGenerator<AsyncBatch>} readFile
+ */
+async function* scanFiles(entries, limit, signal, readFile) {
+  const stop = new AbortController()
+  const combined = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal
+  let width = limit === undefined ? 4 : 1
+  let next = 0
+  const pending = []
+  try {
+    while (pending.length || next < entries.length) {
+      combined.throwIfAborted()
+      while (pending.length < width && next < entries.length) {
+        const batches = readFile(entries[next++], combined)
+        const first = batches.next()
+        // A later file can fail before its turn. Await it in order below.
+        first.catch(() => {})
+        pending.push({ batches, first })
+      }
+      const { batches, first } = pending[0]
+      const batch = await first
+      combined.throwIfAborted()
+      if (!batch.done) {
+        yield batch.value
+        yield* batches
+      }
+      pending.shift()
+      width = Math.min(4, width * 2)
+    }
+  } finally {
+    if (pending.length) {
+      stop.abort()
+      await Promise.allSettled(pending.map(({ batches }) => batches.return(undefined)))
+    }
+  }
 }

@@ -1224,3 +1224,48 @@ it('consults candidate rows lazily and intersects them with deletes and the SQL 
   expect(await collect(executeSql({ tables: { t }, query }))).toEqual([])
   expect(reads.mock.calls.some(([url]) => url === staged.writtenFiles[0])).toBe(false)
 })
+
+it('bounds file lookahead, preserves order and ramps up only after a limited scan needs more', async () => {
+  const { resolver } = memResolver()
+  const tableUrl = 'mem://lookahead'
+  let metadata = await icebergCreate({
+    tableUrl, resolver,
+    schema: { type: 'struct', 'schema-id': 0, fields: [{ id: 1, name: 'id', type: 'int', required: true }] },
+  })
+  for (let id = 0; id < 6; id++) {
+    const staged = await icebergStageAppend({ tableUrl, metadata, resolver, records: [{ id }] })
+    metadata = await fileCatalogCommit({ tableUrl, metadata, staged, resolver })
+  }
+  const candidateRows = vi.fn()
+  const t = await icebergDataSource({ tableUrl, resolver, metadata, candidateRows })
+  const query = 'SELECT id FROM t WHERE id >= 0'
+  const expected = await collect(executeSql({ tables: { t }, query: 'SELECT id FROM t' }))
+  expect(await collect(executeSql({ tables: { t }, query: query + ' LIMIT 1' }))).toEqual(expected.slice(0, 1))
+  expect(candidateRows).toHaveBeenCalledTimes(1)
+
+  candidateRows.mockClear()
+  expect(await collect(executeSql({ tables: { t }, query: query + ' LIMIT 2' }))).toEqual(expected.slice(0, 2))
+  expect(candidateRows).toHaveBeenCalledTimes(3)
+  expect(candidateRows.mock.calls[2][0].signal.aborted).toBe(true)
+
+  candidateRows.mockClear()
+  const result = executeSql({ tables: { t }, query })
+  const rows = []
+  for await (const row of result.rows()) {
+    if (!rows.length) expect(candidateRows).toHaveBeenCalledTimes(4)
+    rows.push({ id: await row.cells.id() })
+  }
+  expect(rows).toEqual(expected)
+})
+
+it('surfaces a speculative file failure in manifest order', async () => {
+  const candidateRows = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('second file'))
+  const t = await icebergDataSource({
+    tableUrl: 's3://hyperparam-iceberg/spark/rename_column',
+    resolver: localResolver('test/files'), metadataFileName: 'v2.metadata.json', candidateRows,
+  })
+  const result = executeSql({ tables: { t }, query: 'SELECT id FROM t WHERE id > 0' })
+  const rows = result.rows()
+  expect((await rows.next()).done).toBe(false)
+  await expect(rows.next()).rejects.toThrow('second file')
+})

@@ -210,7 +210,7 @@ describe('icebergQuery', () => {
     expect(tableCalls).toHaveLength(0)
   })
 
-  it('streams rows lazily - pulling one row opens fewer data files than the full scan', async () => {
+  it('opens only the first file for LIMIT 1 when it supplies a row', async () => {
     mock = makeFetch({
       'https://cat/v1/config': {},
       'https://cat/v1/namespaces/spark/tables/rename_column': {
@@ -235,7 +235,7 @@ describe('icebergQuery', () => {
     // Decimal values require Parquet reads even in files with constant metrics.
     const result = await icebergQuery({
       catalog,
-      query: 'SELECT price FROM "spark.rename_column"',
+      query: 'SELECT price FROM "spark.rename_column" LIMIT 1',
       resolver: lazyResolver,
     })
     expect(lazyOpened.size).toBe(0)
