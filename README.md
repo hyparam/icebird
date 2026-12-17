@@ -120,7 +120,7 @@ For Amazon S3 Tables, use the optional [`icebird/s3tables`](#amazon-s3-tables) s
 
 ## SQL
 
-Icebird ships a SQL engine on top of [squirreling](https://github.com/hyparam/squirreling). `icebergQuery` runs a SQL query across one or more iceberg tables. Rows are streamed lazily. Multi-segment namespaces in the SQL `FROM` clause must be dot-separated and quoted: `FROM "analytics.orders"` resolves to namespace `analytics`, table `orders`.
+Icebird ships a SQL engine on top of [squirreling](https://github.com/hyparam/squirreling). `icebergQuery` runs a SQL query across one or more iceberg tables. Rows are streamed in batches. Prepared scans can start the first batch of up to four files concurrently and still yield them in manifest order. When the engine pushes a LIMIT into the scan, Icebird starts with one file and increases the window to two, then four, only as more files are needed. Stopping an unlimited iterator after one row can still open four files. Multi-segment namespaces in the SQL `FROM` clause must be dot-separated and quoted: `FROM "analytics.orders"` resolves to namespace `analytics`, table `orders`.
 
 ```javascript
 import { collect, icebergQuery, restCatalogConnect } from 'icebird'
