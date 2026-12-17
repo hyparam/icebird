@@ -1190,3 +1190,37 @@ describe.concurrent('icebergDataSource scanColumn', () => {
     expect(scanColumnCalls).toBe(1)
   })
 })
+
+it('consults candidate rows lazily and intersects them with deletes and the SQL residual', async () => {
+  const { resolver } = memResolver()
+  const tableUrl = 'mem://candidate-rows'
+  let metadata = await icebergCreate({
+    tableUrl, resolver,
+    schema: { type: 'struct', 'schema-id': 0, fields: [
+      { id: 1, name: 'id', type: 'int', required: true },
+      { id: 2, name: 'text', type: 'string', required: true },
+    ] },
+  })
+  const staged = await icebergStageAppend({
+    tableUrl, metadata, resolver,
+    records: ['no', 'yes', 'no', 'yes', 'yes', 'no'].map((text, id) => ({ id, text })),
+  })
+  metadata = await fileCatalogCommit({ tableUrl, metadata, staged, resolver })
+  const deletes = await icebergStagePositionDelete({
+    tableUrl, metadata, resolver, deletes: [{ file_path: staged.writtenFiles[0], pos: 3 }],
+  })
+  metadata = await fileCatalogCommit({ tableUrl, metadata, staged: deletes, resolver })
+  const candidateRows = vi.fn(() => [{ rowStart: 1, rowEnd: 2 }, { rowStart: 3, rowEnd: 6 }])
+  const t = await icebergDataSource({ tableUrl, resolver, metadata, candidateRows })
+  const query = 'SELECT id FROM t WHERE text ILIKE \'%yes%\' ORDER BY id'
+  const result = executeSql({ tables: { t }, query })
+  expect(candidateRows).not.toHaveBeenCalled()
+  expect(await collect(result)).toEqual([{ id: 1 }, { id: 4 }])
+  expect(candidateRows).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    filePath: staged.writtenFiles[0], rowCount: 6, filter: expect.objectContaining({ op: 'ILIKE' }),
+  }))
+  candidateRows.mockReturnValue([])
+  const reads = vi.spyOn(resolver, 'reader')
+  expect(await collect(executeSql({ tables: { t }, query }))).toEqual([])
+  expect(reads.mock.calls.some(([url]) => url === staged.writtenFiles[0])).toBe(false)
+})

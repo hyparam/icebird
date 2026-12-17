@@ -1,4 +1,4 @@
-import type { SqlPrimitive } from 'squirreling'
+import type { ExprNode, SqlPrimitive } from 'squirreling'
 import type { AsyncBuffer } from 'hyparquet'
 import type { Writer } from 'hyparquet-writer'
 
@@ -12,6 +12,18 @@ export interface WriterOptions {
    */
   ifNoneMatch?: '*'
 }
+
+/** Sorted, non-overlapping physical row intervals, zero-based and end-exclusive. */
+export type CandidateRanges = readonly { rowStart: number, rowEnd: number }[]
+
+/** Return a superset of matches, [] to skip the file, or undefined for a normal scan. */
+export type CandidateRows = (request: {
+  filePath: string
+  fileSize: number
+  rowCount: number
+  filter: ExprNode
+  signal?: AbortSignal
+}) => CandidateRanges | undefined | Promise<CandidateRanges | undefined>
 
 export interface Resolver {
   reader: (path: string, byteLength?: number) => AsyncBuffer | Promise<AsyncBuffer>
