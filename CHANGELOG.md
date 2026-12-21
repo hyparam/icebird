@@ -1,5 +1,11 @@
 # Icebird Changelog
 
+## [0.10.9]
+ - Add `candidateRows` option to `icebergDataSource` to prune rows using an external index
+ - Faster SQL scans over multiple files, by reading up to four files concurrently
+ - Fix filters dropping matching rows in Parquet files with deprecated min/max statistics
+ - Fix `RangeError` reading Parquet column indexes with null pages
+
 ## [0.10.8]
  - Bump dependencies
 

@@ -516,8 +516,9 @@ describe('#21 row-group pruning (readDataFile)', () => {
       selection: { type: 'indices', indices: new Uint32Array(positions), length: f.count },
     })
     expect(positions.map((_, i) => parseInt(String(valueAt(vector, i)), 10))).toEqual([0, 600_000 % 512])
-    // One offset index and one covering range, with the dictionary read once.
-    expect(f.dataReads() - before).toBe(2)
+    // One covering range, with the dictionary read once. The offset index is
+    // served from the cached footer read.
+    expect(f.dataReads() - before).toBe(1)
   })
 
   it('falls back to a full decode (correctly) when row-group stats are absent', async () => {
