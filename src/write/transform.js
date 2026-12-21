@@ -100,10 +100,20 @@ function dateAsMillis(value, sourceType, transform) {
   const n = typeof value === 'bigint' ? value : BigInt(value)
   if (t === 'date') return Number(n) * 86400000
   const unitsPerMillis = t === 'timestamp' || t === 'timestamptz' ? 1000n : 1000000n
-  // Bigint division truncates toward zero; temporal partitions must floor
-  // negative submillisecond values into the preceding millisecond.
-  const millis = n / unitsPerMillis
-  return Number(n % unitsPerMillis < 0n ? millis - 1n : millis)
+  return Number(floorDiv(n, unitsPerMillis))
+}
+
+/**
+ * Bigint division truncates toward zero; timestamps before 1970 must floor
+ * into the preceding unit.
+ *
+ * @param {bigint} n
+ * @param {bigint} divisor - must be positive
+ * @returns {bigint}
+ */
+function floorDiv(n, divisor) {
+  const q = n / divisor
+  return n % divisor < 0n ? q - 1n : q
 }
 
 /**
@@ -157,7 +167,7 @@ function bucketTransform(value, sourceType, n) {
 
 /**
  * Per Iceberg spec: integer-like sources are hashed as 8-byte little-endian
- * longs; nanosecond timestamps are truncated to microsecond precision before
+ * longs; nanosecond timestamps are floored to microsecond precision before
  * hashing; strings as UTF-8 bytes; binary/fixed/uuid as raw bytes; decimals
  * as the unscaled value's minimum-length two's-complement big-endian bytes.
  *
@@ -191,7 +201,7 @@ function bucketBytes(value, sourceType) {
     } else if (t === 'timestamp' || t === 'timestamptz') {
       v = value instanceof Date ? BigInt(value.getTime()) * 1000n : BigInt(value)
     } else if (t === 'timestamp_ns' || t === 'timestamptz_ns') {
-      v = value instanceof Date ? BigInt(value.getTime()) * 1000n : BigInt(value) / 1000n
+      v = value instanceof Date ? BigInt(value.getTime()) * 1000n : floorDiv(BigInt(value), 1000n)
     } else {
       v = typeof value === 'bigint' ? value : BigInt(value)
     }
