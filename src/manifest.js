@@ -1,5 +1,5 @@
 import { avroMetadata } from './avro/avro.metadata.js'
-import { avroRead } from './avro/avro.read.js'
+import { avroRead, avroRecords } from './avro/avro.read.js'
 import { fetchAvroRecords, urlResolver } from './fetch.js'
 import { manifestMightMatch } from './prune.js'
 
@@ -139,19 +139,43 @@ async function fetchManifests(manifests, resolver) {
  * @returns {Promise<ManifestEntry[]>}
  */
 export async function fetchManifestEntries(manifest, resolver) {
+  return [...manifestEntries(manifest, await fetchManifestFile(manifest, resolver))]
+}
+
+/**
+ * @param {Manifest} manifest
+ * @param {Resolver} resolver
+ * @returns {Promise<ArrayBuffer>}
+ */
+export async function fetchManifestFile(manifest, resolver) {
   const length = Number(manifest.manifest_length)
   const file = await resolver.reader(manifest.manifest_path, Number.isFinite(length) ? length : undefined)
-  const reader = { view: new DataView(await file.slice(0, file.byteLength)), offset: 0 }
+  return await file.slice(0, file.byteLength)
+}
+
+/**
+ * Decode a manifest file one entry at a time. Decoded column statistics can
+ * take over ten times the memory of the file, so avoid holding every entry.
+ *
+ * @param {Manifest} manifest
+ * @param {ArrayBuffer} file
+ * @returns {Generator<ManifestEntry>}
+ */
+export function* manifestEntries(manifest, file) {
+  const reader = { view: new DataView(file), offset: 0 }
   const { metadata, syncMarker } = avroMetadata(reader)
   const schema = /** @type {import('./avro/types.js').AvroRecord} */ (metadata['avro.schema'])
   const isV1 = !schema.fields.some(f => f.name === 'sequence_number' || f.name === 'file_sequence_number')
-  const entries = /** @type {ManifestEntry[]} */ (await avroRead({ reader, metadata, syncMarker }))
+  // v3 first row ids, inherited by data files only. Delete files never inherit.
+  let nextFirstRowId = manifest.content === 0 && manifest.first_row_id != null
+    ? BigInt(manifest.first_row_id) : undefined
 
-  // Inherit sequence number from manifest if not present in entry
-  for (const entry of entries) {
+  for (const record of avroRecords({ reader, metadata, syncMarker })) {
+    const entry = /** @type {ManifestEntry} */ (record)
     entry.partition_spec_id = manifest.partition_spec_id ?? 0
     if (entry.snapshot_id == null) entry.snapshot_id = manifest.added_snapshot_id
 
+    // Inherit sequence number from manifest if not present in entry
     if (isV1) {
       // V1 has neither sequence column. All statuses retain sequence zero,
       // even when a newer manifest list carries this file after an upgrade.
@@ -159,41 +183,19 @@ export async function fetchManifestEntries(manifest, resolver) {
       entry.file_sequence_number = 0n
     } else if (entry.status === 1) {
       // only ADDED can inherit sequence number
-      if (entry.sequence_number === undefined) {
-        entry.sequence_number = manifest.sequence_number ?? 0n
-      }
-      if (entry.file_sequence_number === undefined) {
-        entry.file_sequence_number = manifest.sequence_number ?? 0n
-      }
-    } else {
-      if (entry.sequence_number === undefined || entry.file_sequence_number === undefined) {
-        // spec violation "Sequence‑number inheritance"
-        throw new Error('iceberg manifest entry missing sequence number')
-      }
+      entry.sequence_number ??= manifest.sequence_number ?? 0n
+      entry.file_sequence_number ??= manifest.sequence_number ?? 0n
+    } else if (entry.sequence_number === undefined || entry.file_sequence_number === undefined) {
+      // spec violation "Sequence‑number inheritance"
+      throw new Error('iceberg manifest entry missing sequence number')
     }
-  }
-  assignFirstRowIds(manifest, entries)
-  return entries
-}
 
-/**
- * Apply v3 first-row-id inheritance from the manifest list into data file
- * entries. Delete files never inherit row IDs.
- *
- * @param {Manifest} manifest
- * @param {ManifestEntry[]} entries
- */
-function assignFirstRowIds(manifest, entries) {
-  if (manifest.content !== 0 || manifest.first_row_id == null) return
-
-  let nextFirstRowId = BigInt(manifest.first_row_id)
-  for (const entry of entries) {
-    const dataFile = entry.data_file
-    if (dataFile.content !== 0) continue
-    if (dataFile.first_row_id == null) {
-      dataFile.first_row_id = nextFirstRowId
-      nextFirstRowId += BigInt(dataFile.record_count)
+    const { data_file } = entry
+    if (nextFirstRowId !== undefined && data_file.content === 0 && data_file.first_row_id == null) {
+      data_file.first_row_id = nextFirstRowId
+      nextFirstRowId += BigInt(data_file.record_count)
     }
+    yield entry
   }
 }
 

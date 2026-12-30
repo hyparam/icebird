@@ -1,7 +1,7 @@
 import { asyncRow } from 'squirreling'
 import { applicablePositionDeletes } from '../delete.js'
 import { fetchDeleteMaps, urlResolver } from '../fetch.js'
-import { fetchManifestEntries, icebergManifestList } from '../manifest.js'
+import { fetchManifestEntries, fetchManifestFile, icebergManifestList, manifestEntries } from '../manifest.js'
 import { icebergMetadata } from '../metadata.js'
 import { readDataFile, readDataFileBatches, readDataFileColumn } from '../read.js'
 import { fileMightMatch, manifestMightMatch, partitionMightMatch } from '../prune.js'
@@ -37,8 +37,9 @@ import { pruneTopKFiles, scanTopKFiles } from './topK.js'
  * Metadata, the manifest list, delete manifests, schema, and delete maps are
  * resolved once at construction. Data manifests are fetched lazily and shared
  * by scans of this source's fixed snapshot, including concurrent scans. They
- * are retained only for this source's lifetime; failed reads can be retried.
- * Each scan walks its selected data files in manifest order. Pushdowns:
+ * are retained as raw bytes, only for this source's lifetime; failed reads can
+ * be retried. Each scan decodes entries as it walks its data files in manifest
+ * order, since decoded column statistics can take far more memory. Pushdowns:
  * - WHERE skips whole data manifests before they are fetched, using the
  *   manifest list's per-partition-field summaries (Java `ManifestEvaluator`).
  *   This pays off on tables whose manifests are clustered by partition (see
@@ -120,34 +121,46 @@ export async function icebergDataSource({ tableUrl, metadataFileName, metadata, 
   // Pre-fetch delete maps once; reused by every scan.
   const deleteMapsPromise = fetchDeleteMaps(deleteEntries, fetchResolver)
 
-  // The source pins its manifest list at construction. Retain decoded entries
+  // The source pins its manifest list at construction. Retain manifest bytes
   // alongside it, with no sharing or invalidation across source instances.
-  /** @type {Map<Manifest, Promise<ManifestEntry[]>>} */
-  const manifestEntries = new Map()
+  /** @type {Map<Manifest, Promise<ArrayBuffer>>} */
+  const manifestFiles = new Map()
 
   /**
-   * Live data entries of the manifests that might match `filter`, in
-   * manifest-list order.
+   * Live data entries that might match `filter`, in manifest-list order.
+   * Skips manifests whose partition summaries, then data files whose partition
+   * tuple or per-column bounds, prove no row can match. All pruners are
+   * inclusive projections (they never drop a file with a matching row), so
+   * query results are unchanged.
    *
    * @param {ParquetQueryFilter | undefined} filter
-   * @returns {Promise<ManifestEntry[]>}
+   * @returns {AsyncGenerator<ManifestEntry>}
    */
-  async function dataEntriesFor(filter) {
+  async function* dataEntriesFor(filter) {
     const selected = filter
       ? dataManifests.filter(m => manifestMightMatch(filter, m, scanSchema, tableMetadata))
       : dataManifests
-    return liveEntries(await Promise.all(selected.map(m => {
-      let entries = manifestEntries.get(m)
-      if (!entries) {
-        entries = fetchManifestEntries(m, fetchResolver).catch(err => {
-          manifestEntries.delete(m)
+    const files = await Promise.all(selected.map(m => {
+      let file = manifestFiles.get(m)
+      if (!file) {
+        file = fetchManifestFile(m, fetchResolver).catch(err => {
+          manifestFiles.delete(m)
           throw err
         })
-        manifestEntries.set(m, entries)
+        manifestFiles.set(m, file)
       }
-      return entries
-    })))
+      return file
+    }))
+    for (let i = 0; i < selected.length; i++) {
+      for (const entry of manifestEntries(selected[i], files[i])) {
+        if (entry.status === 2) continue
+        if (filter && !(partitionMightMatch(filter, entry, scanSchema, tableMetadata) &&
+          fileMightMatch(filter, entry, scanSchema))) continue
+        yield entry
+      }
+    }
   }
+
   /**
    * Live rows the data files of `selected` manifests hold, before deletes,
    * from the manifest list's counts; undefined when a count is missing.
@@ -174,27 +187,10 @@ export async function icebergDataSource({ tableUrl, metadataFileName, metadata, 
     numRows = manifestRows(dataManifests)
     if (numRows === undefined) {
       numRows = 0
-      for (const entry of await dataEntriesFor(undefined)) {
+      for await (const entry of dataEntriesFor(undefined)) {
         numRows += Number(entry.data_file.record_count)
       }
     }
-  }
-
-  /**
-   * Scan pruning: skip manifests whose partition summaries, then data files
-   * whose partition tuple or per-column bounds, prove no row can match the
-   * filter. All pruners are inclusive projections (they never drop a file
-   * with a matching row), so query results are unchanged.
-   *
-   * @param {ParquetQueryFilter | undefined} filter
-   * @returns {Promise<ManifestEntry[]>}
-   */
-  async function pruneEntries(filter) {
-    const dataEntries = await dataEntriesFor(filter)
-    if (!filter) return dataEntries
-    return dataEntries.filter(entry =>
-      partitionMightMatch(filter, entry, scanSchema, tableMetadata) &&
-        fileMightMatch(filter, entry, scanSchema))
   }
 
   /** @type {IcebergAsyncDataSource} */
@@ -230,32 +226,30 @@ export async function icebergDataSource({ tableUrl, metadataFileName, metadata, 
         },
         async *batches({ signal } = {}) {
           signal?.throwIfAborted()
-          const dataEntries = await dataEntriesFor(filter)
-          const candidates = topKPrunes
-            ? pruneTopKFiles(dataEntries, schema, /** @type {NonNullable<typeof request.topK>} */ (request.topK))
-            : dataEntries
-          const scanEntries = filter
-            ? candidates.filter(entry =>
-              partitionMightMatch(filter, entry, schema, tableMetadata) &&
-                fileMightMatch(filter, entry, schema))
-            : candidates
           const { positionDeletesMap, equalityDeleteGroups } = await deleteMapsPromise
-          // Delete maps are already needed by the reader. Once loaded, use
-          // exact surviving counts without opening the data files. Equality
-          // predicates still require inspecting rows, so keep their fallback.
-          const liveEntries = hasDeletes && request.topK && !request.filter && !equalityDeleteGroups.length
-            ? pruneTopKFiles(scanEntries, schema, request.topK, entry => {
-              const { file_path, record_count } = entry.data_file
-              const deleted = applicablePositionDeletes(entry, positionDeletesMap.get(file_path), tableMetadata)
-              let count = record_count
-              for (const pos of deleted) {
-                if (pos >= 0n && pos < record_count) count--
-              }
-              return count
-            })
-            : scanEntries
-          if (request.topK && exactFilter) {
-            const topK = scanTopKFiles(liveEntries, schema, request.topK, requestedFields,
+          /** @type {AsyncIterable<ManifestEntry> | ManifestEntry[]} */
+          let scanEntries = dataEntriesFor(filter)
+          if (request.topK) {
+            // Ranking files by their bounds needs every entry at once.
+            /** @type {ManifestEntry[]} */
+            let ranked = []
+            for await (const entry of scanEntries) ranked.push(entry)
+            if (topKPrunes) ranked = pruneTopKFiles(ranked, schema, request.topK)
+            // Delete maps are already needed by the reader. Once loaded, use
+            // exact surviving counts without opening the data files. Equality
+            // predicates still require inspecting rows, so keep their fallback.
+            if (hasDeletes && !request.filter && !equalityDeleteGroups.length) {
+              ranked = pruneTopKFiles(ranked, schema, request.topK, entry => {
+                const { file_path, record_count } = entry.data_file
+                const deleted = applicablePositionDeletes(entry, positionDeletesMap.get(file_path), tableMetadata)
+                let count = record_count
+                for (const pos of deleted) {
+                  if (pos >= 0n && pos < record_count) count--
+                }
+                return count
+              })
+            }
+            const topK = exactFilter && scanTopKFiles(ranked, schema, request.topK, requestedFields,
               (entry, fields) => readDataFileBatches({
                 dataEntry: entry,
                 schema,
@@ -272,8 +266,9 @@ export async function icebergDataSource({ tableUrl, metadataFileName, metadata, 
               yield* topK
               return
             }
+            scanEntries = ranked
           }
-          yield* scanFiles(liveEntries, request.limit, signal, async function* readFile(entry, signal) {
+          yield* scanFiles(scanEntries, request.limit, signal, async function* readFile(entry, signal) {
             const file = entry.data_file
             const candidateRanges = candidateRows && request.filter ? await candidateRows({
               filePath: file.file_path,
@@ -339,14 +334,11 @@ export async function icebergDataSource({ tableUrl, metadataFileName, metadata, 
         async *rows() {
           if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
           if (take === 0) return
-          const scanEntries = await pruneEntries(filter)
-          if (scanEntries.length === 0) return
-
           const { positionDeletesMap, equalityDeleteGroups } = await deleteMapsPromise
 
           let remainingSkip = skip
           let remaining = take
-          for (const entry of scanEntries) {
+          for await (const entry of dataEntriesFor(filter)) {
             if (remaining <= 0) break
             if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
             const recordCount = Number(entry.data_file.record_count)
@@ -445,14 +437,11 @@ export async function icebergDataSource({ tableUrl, metadataFileName, metadata, 
         async *chunks() {
           if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
           if (take === 0) return
-          const scanEntries = await pruneEntries(filter)
-          if (scanEntries.length === 0) return
-
           const { positionDeletesMap, equalityDeleteGroups } = await deleteMapsPromise
 
           let remainingSkip = skip
           let remaining = take
-          for (const entry of scanEntries) {
+          for await (const entry of dataEntriesFor(filter)) {
             if (remaining <= 0) break
             if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
             const recordCount = Number(entry.data_file.record_count)
@@ -547,7 +536,7 @@ function sqlType(type) {
  * batches are consumed in manifest order. A pushed limit can stop the scan
  * after one file, so widen the window only when the caller asks for more.
  *
- * @param {ManifestEntry[]} entries
+ * @param {AsyncIterable<ManifestEntry> | ManifestEntry[]} entries
  * @param {number | undefined} limit
  * @param {AbortSignal | undefined} signal
  * @param {(entry: ManifestEntry, signal: AbortSignal) => AsyncGenerator<AsyncBatch>} readFile
@@ -556,17 +545,19 @@ async function* scanFiles(entries, limit, signal, readFile) {
   const stop = new AbortController()
   const combined = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal
   let width = limit === undefined ? 4 : 1
-  let next = 0
+  const iterator = (async function* () { yield* entries })()
+  let next = await iterator.next()
   const pending = []
   try {
-    while (pending.length || next < entries.length) {
+    while (pending.length || !next.done) {
       combined.throwIfAborted()
-      while (pending.length < width && next < entries.length) {
-        const batches = readFile(entries[next++], combined)
+      while (pending.length < width && !next.done) {
+        const batches = readFile(next.value, combined)
         const first = batches.next()
         // A later file can fail before its turn. Await it in order below.
         first.catch(() => {})
         pending.push({ batches, first })
+        next = await iterator.next()
       }
       const { batches, first } = pending[0]
       const batch = await first

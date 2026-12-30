@@ -14,9 +14,21 @@ const textDecoder = new TextDecoder()
  * @param {Uint8Array} options.syncMarker
  * @returns {Record<string, any>[]}
  */
-export function avroRead({ reader, metadata, syncMarker }) {
+export function avroRead(options) {
+  return [...avroRecords(options)]
+}
+
+/**
+ * Decode avro records one at a time.
+ *
+ * @param {Object} options
+ * @param {DataReader} options.reader
+ * @param {Record<string, any>} options.metadata
+ * @param {Uint8Array} options.syncMarker
+ * @returns {Generator<Record<string, any>>}
+ */
+export function* avroRecords({ reader, metadata, syncMarker }) {
   const decode = compileType(metadata['avro.schema'])
-  const blocks = []
   while (reader.offset < reader.view.byteLength) {
     let recordCount = readZigZag(reader)
     // A record count of 0 signals the end of blocks
@@ -48,9 +60,8 @@ export function avroRead({ reader, metadata, syncMarker }) {
 
     const view = new DataView(data.buffer, data.byteOffset, data.byteLength)
     const dataReader = { view, offset: 0 }
-    for (let i = 0; i < recordCount; i++) blocks.push(decode(dataReader))
+    for (let i = 0; i < recordCount; i++) yield decode(dataReader)
   }
-  return blocks
 }
 
 /**
