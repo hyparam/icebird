@@ -1,5 +1,11 @@
 # Icebird Changelog
 
+## [0.10.10]
+ - Reduce memory use of SQL scans on tables with many data files, by decoding manifest entries as they are read
+ - SQL scans with a `LIMIT` stop decoding manifests once they have enough rows
+ - Throw an error on truncated manifest reads
+ - Fix corrupt snappy data returning stale memory
+
 ## [0.10.9]
  - Add `candidateRows` option to `icebergDataSource` to prune rows using an external index
  - Faster SQL scans over multiple files, by reading up to four files concurrently
