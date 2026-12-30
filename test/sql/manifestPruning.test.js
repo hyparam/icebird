@@ -147,14 +147,34 @@ describe('manifest list pruning', () => {
     expect(counting.manifestsRead()).toBe(5)
   })
 
-  it('retries a failed manifest read on the same source', async () => {
+  it('stops decoding manifests once a limited scan has enough rows', async () => {
+    const { resolver, tableUrl } = await smallPartitionedTable()
+    const source = await icebergDataSource({ tableUrl, resolver })
+    const decode = vi.spyOn(await import('../../src/manifest.js'), 'manifestEntries')
+    try {
+      const result = await icebergQuery({ query: 'SELECT id FROM t LIMIT 1', tables: { t: source } })
+      expect(await collect(result)).toHaveLength(1)
+      expect(decode).toHaveBeenCalledTimes(1)
+
+      decode.mockClear()
+      expect(await Array.fromAsync(source.scan({ limit: 1 }).rows())).toHaveLength(1)
+      expect(decode).toHaveBeenCalledTimes(1)
+    } finally {
+      decode.mockRestore()
+    }
+  })
+
+  it('retries failed and incomplete manifest reads on the same source', async () => {
     const { resolver, tableUrl } = await smallPartitionedTable()
     let attempts = 0
     /** @type {Resolver} */
     const flaky = {
       reader(url, length) {
-        if (url.endsWith('.avro') && !url.includes('/snap-') && ++attempts === 1) {
-          throw new Error('temporary manifest failure')
+        if (url.endsWith('.avro') && !url.includes('/snap-')) {
+          attempts++
+          if (attempts === 1) throw new Error('temporary manifest failure')
+          if (attempts === 2) return new ArrayBuffer(0)
+          if (attempts === 3 && length) return { byteLength: length, slice: () => new ArrayBuffer(length - 1) }
         }
         return resolver.reader(url, length)
       },
@@ -165,10 +185,12 @@ describe('manifest list pruning', () => {
       return collect(await icebergQuery({ query: 'SELECT id FROM t WHERE kind = \'k0\'', tables: { t: source } }))
     }
     await expect(scan()).rejects.toThrow('temporary manifest failure')
+    await expect(scan()).rejects.toThrow('short manifest read')
+    await expect(scan()).rejects.toThrow('short manifest read')
     expect(await scan()).toEqual([{ id: 0n }])
-    expect(attempts).toBe(2)
+    expect(attempts).toBe(4)
     expect(await scan()).toEqual([{ id: 0n }])
-    expect(attempts).toBe(2)
+    expect(attempts).toBe(4)
   })
 
   it('keeps identity dates before a timestamp later on the same day', async () => {
