@@ -106,6 +106,15 @@ describe('applyTransform', () => {
     expect(applyTransform('bucket[100]', nanos, 'timestamptz_ns')).toBe(38)
   })
 
+  it.each(/** @type {const} */ (['timestamp', 'timestamptz']))(
+    'floors pre-1970 %s nanoseconds to microseconds before hashing', type => {
+      for (const [nanos, micros] of [[-1n, -1n], [-999n, -1n], [-1000n, -1n], [-1001n, -2n]]) {
+        expect(applyTransform('bucket[1000]', nanos, `${type}_ns`))
+          .toBe(applyTransform('bucket[1000]', micros, type))
+      }
+    }
+  )
+
   it('truncates ints toward negative infinity', () => {
     expect(applyTransform('truncate[10]', 1, 'int')).toBe(0)
     expect(applyTransform('truncate[10]', 9, 'int')).toBe(0)
