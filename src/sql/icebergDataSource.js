@@ -118,8 +118,10 @@ export async function icebergDataSource({ tableUrl, metadataFileName, metadata, 
   ))
   const hasDeletes = deleteEntries.length > 0
 
-  // Pre-fetch delete maps once; reused by every scan.
+  // Prefetch alongside data manifests. A fully pruned scan may never await
+  // this promise, so handle early rejections and rethrow on use.
   const deleteMapsPromise = fetchDeleteMaps(deleteEntries, fetchResolver)
+  deleteMapsPromise.catch(() => {})
 
   // The source pins its manifest list at construction. Retain manifest bytes
   // alongside it, with no sharing or invalidation across source instances.
@@ -226,14 +228,15 @@ export async function icebergDataSource({ tableUrl, metadataFileName, metadata, 
         },
         async *batches({ signal } = {}) {
           signal?.throwIfAborted()
-          const { positionDeletesMap, equalityDeleteGroups } = await deleteMapsPromise
-          /** @type {AsyncIterable<ManifestEntry> | ManifestEntry[]} */
+          /** @type {AsyncGenerator<ManifestEntry> | ManifestEntry[]} */
           let scanEntries = dataEntriesFor(filter)
           if (request.topK) {
             // Ranking files by their bounds needs every entry at once.
             /** @type {ManifestEntry[]} */
             let ranked = []
             for await (const entry of scanEntries) ranked.push(entry)
+            if (!ranked.length) return
+            const { positionDeletesMap, equalityDeleteGroups } = await deleteMapsPromise
             if (topKPrunes) ranked = pruneTopKFiles(ranked, schema, request.topK)
             // Delete maps are already needed by the reader. Once loaded, use
             // exact surviving counts without opening the data files. Equality
@@ -269,6 +272,8 @@ export async function icebergDataSource({ tableUrl, metadataFileName, metadata, 
             scanEntries = ranked
           }
           yield* scanFiles(scanEntries, request.limit, signal, async function* readFile(entry, signal) {
+            const { positionDeletesMap, equalityDeleteGroups } = await deleteMapsPromise
+            signal.throwIfAborted()
             const file = entry.data_file
             const candidateRanges = candidateRows && request.filter ? await candidateRows({
               filePath: file.file_path,
@@ -334,12 +339,11 @@ export async function icebergDataSource({ tableUrl, metadataFileName, metadata, 
         async *rows() {
           if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
           if (take === 0) return
-          const { positionDeletesMap, equalityDeleteGroups } = await deleteMapsPromise
 
           let remainingSkip = skip
           let remaining = take
           for await (const entry of dataEntriesFor(filter)) {
-            if (remaining <= 0) break
+            const { positionDeletesMap, equalityDeleteGroups } = await deleteMapsPromise
             if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
             const recordCount = Number(entry.data_file.record_count)
             const fileRowStart = remainingSkip < recordCount ? remainingSkip : recordCount
@@ -359,7 +363,6 @@ export async function icebergDataSource({ tableUrl, metadataFileName, metadata, 
             }
             remainingSkip = 0
 
-            let stop = false
             for await (const batch of readDataFile({
               dataEntry: entry,
               fileRowStart,
@@ -375,12 +378,11 @@ export async function icebergDataSource({ tableUrl, metadataFileName, metadata, 
               signal,
             })) {
               for (const row of batch) {
-                if (signal?.aborted) { stop = true; break }
+                if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
                 yield asyncRow(row, rowColumns)
                 remaining--
-                if (remaining <= 0) { stop = true; break }
+                if (remaining <= 0) return
               }
-              if (stop) break
             }
           }
         },
@@ -437,12 +439,11 @@ export async function icebergDataSource({ tableUrl, metadataFileName, metadata, 
         async *chunks() {
           if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
           if (take === 0) return
-          const { positionDeletesMap, equalityDeleteGroups } = await deleteMapsPromise
 
           let remainingSkip = skip
           let remaining = take
           for await (const entry of dataEntriesFor(filter)) {
-            if (remaining <= 0) break
+            const { positionDeletesMap, equalityDeleteGroups } = await deleteMapsPromise
             if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
             const recordCount = Number(entry.data_file.record_count)
             // Position-based file skip / per-file bound is only correct when
@@ -485,9 +486,8 @@ export async function icebergDataSource({ tableUrl, metadataFileName, metadata, 
                 yield chunk
                 remaining -= chunk.length
               }
-              if (remaining <= 0) break
+              if (remaining <= 0) return
             }
-            if (remaining <= 0) break
           }
         },
       }
@@ -536,7 +536,7 @@ function sqlType(type) {
  * batches are consumed in manifest order. A pushed limit can stop the scan
  * after one file, so widen the window only when the caller asks for more.
  *
- * @param {AsyncIterable<ManifestEntry> | ManifestEntry[]} entries
+ * @param {AsyncGenerator<ManifestEntry> | ManifestEntry[]} entries
  * @param {number | undefined} limit
  * @param {AbortSignal | undefined} signal
  * @param {(entry: ManifestEntry, signal: AbortSignal) => AsyncGenerator<AsyncBatch>} readFile
@@ -545,20 +545,21 @@ async function* scanFiles(entries, limit, signal, readFile) {
   const stop = new AbortController()
   const combined = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal
   let width = limit === undefined ? 4 : 1
-  const iterator = (async function* () { yield* entries })()
-  let next = await iterator.next()
+  const iterator = Array.isArray(entries) ? entries.values() : entries
   const pending = []
   try {
-    while (pending.length || !next.done) {
-      combined.throwIfAborted()
-      while (pending.length < width && !next.done) {
+    while (true) {
+      while (pending.length < width) {
+        combined.throwIfAborted()
+        const next = await iterator.next()
+        if (next.done) break
         const batches = readFile(next.value, combined)
         const first = batches.next()
         // A later file can fail before its turn. Await it in order below.
         first.catch(() => {})
         pending.push({ batches, first })
-        next = await iterator.next()
       }
+      if (!pending.length) return
       const { batches, first } = pending[0]
       const batch = await first
       combined.throwIfAborted()

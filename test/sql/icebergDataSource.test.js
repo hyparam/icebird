@@ -454,6 +454,27 @@ describe.concurrent('icebergDataSource', () => {
     expect(collected).toEqual([target])
   })
 
+  it('starts data manifest reads while position deletes are loading', async () => {
+    /** @type {string[]} */
+    const events = []
+    const source = await icebergDataSource({
+      tableUrl, metadataFileName: 'v4.metadata.json',
+      resolver: {
+        async reader(url, length) {
+          if (url.endsWith('-pos-deletes.parquet')) {
+            await new Promise(resolve => setImmediate(resolve))
+            events.push('delete ready')
+          }
+          if (url.endsWith('.avro')) events.push('manifest')
+          return resolver.reader(url, length)
+        },
+      },
+    })
+    events.length = 0 // Ignore the manifest list and delete manifest read at construction.
+    await Array.fromAsync(source.prepareScan({ columns: [] }).batches())
+    expect(events).toEqual(['manifest', 'delete ready'])
+  })
+
   it('pushed WHERE still respects row-level deletes', async () => {
     const source = await icebergDataSource({
       tableUrl,

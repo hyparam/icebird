@@ -150,7 +150,11 @@ export async function fetchManifestEntries(manifest, resolver) {
 export async function fetchManifestFile(manifest, resolver) {
   const length = Number(manifest.manifest_length)
   const file = await resolver.reader(manifest.manifest_path, Number.isFinite(length) ? length : undefined)
-  return await file.slice(0, file.byteLength)
+  const bytes = await file.slice(0, file.byteLength)
+  if (bytes.byteLength < file.byteLength || bytes.byteLength < length) {
+    throw new Error(`short manifest read: ${manifest.manifest_path}`)
+  }
+  return bytes
 }
 
 /**
