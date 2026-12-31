@@ -146,6 +146,7 @@ export async function icebergRead({
  * @param {number} options.fileRowEnd - exclusive upper bound within this file
  * @param {Schema} options.schema
  * @param {TableMetadata} options.metadata
+ * @param {typeof parquetScan} [options.parquetScan]
  * @param {Resolver} options.resolver
  * @param {boolean} options.rowLineage
  * @param {Map<string, Array<{deleteEntry: ManifestEntry, positions: Set<bigint>}>>} [options.positionDeletesMap]
@@ -163,6 +164,7 @@ export async function* readDataFile({
   fileRowEnd,
   schema,
   metadata,
+  parquetScan: scanFile = parquetScan,
   resolver,
   rowLineage,
   positionDeletesMap = new Map(),
@@ -287,7 +289,7 @@ export async function* readDataFile({
       if (!readColumns.includes(column)) readColumns.push(column)
     }
   }
-  const scan = await parquetScan({
+  const scan = await scanFile({
     file: asyncBuffer,
     metadata: parquetMetadata,
     columns: readColumns,
@@ -457,6 +459,7 @@ export async function* readDataFile({
  * @param {ManifestEntry} options.dataEntry
  * @param {Schema} options.schema
  * @param {TableMetadata} options.metadata
+ * @param {typeof parquetScan} [options.parquetScan]
  * @param {Resolver} options.resolver
  * @param {readonly BatchField[]} options.fields - Requested fields in batch-column order.
  * @param {Map<string, Array<{deleteEntry: ManifestEntry, positions: Set<bigint>}>>} [options.positionDeletesMap]
@@ -473,6 +476,7 @@ export async function* readDataFileBatches({
   dataEntry,
   schema,
   metadata,
+  parquetScan: scanFile = parquetScan,
   resolver,
   fields,
   candidateRanges,
@@ -593,7 +597,7 @@ export async function* readDataFileBatches({
       batchDecoded.add(column)
     }
   }
-  const scan = await parquetScan({
+  const scan = await scanFile({
     file,
     metadata: parquetMetadata,
     columns: [...scanColumns],

@@ -138,6 +138,27 @@ For incremental consumption, Icebird also exports
 row objects without collecting the entire output. It honors the signal
 supplied to `icebergQuery`; breaking iteration closes the source.
 
+### Custom Parquet scans
+
+Pass a function with the same signature as hyparquet's `parquetScan` to
+customize data file scans for one source. For example, to disable bloom
+filter reads while keeping other pruning options:
+
+```javascript
+import { icebergDataSource } from 'icebird'
+import { parquetScan } from 'hyparquet'
+
+const source = await icebergDataSource({
+  tableUrl,
+  parquetScan: options => parquetScan({ ...options, useBloomFilters: false }),
+})
+```
+
+Icebird uses hyparquet by default. A custom scanner must preserve physical
+row positions and include every possible match. Prepared and column scans
+use the returned vectors. Row scans use the returned ranges and still decode
+rows with `parquetReadObjects`. Metadata and delete file reads are unchanged.
+
 ### Optional row pruning
 
 Pass `candidateRows` to `icebergDataSource` to consult an external index.
