@@ -1,3 +1,4 @@
+import { parquetScan } from 'hyparquet'
 import { collect, executeSql, parseSql, readBatchColumn, valueAt } from 'squirreling'
 import { describe, expect, it, vi } from 'vitest'
 import { icebergMetadata } from '../../src/metadata.js'
@@ -313,6 +314,33 @@ describe.concurrent('icebergDataSource', () => {
         for await (const row of source.scan({ columns: [] }).rows()) emptyRows.push(row)
         expect(emptyRows).toHaveLength(records.length)
       }
+    }
+  })
+
+  it('uses the supplied parquet scanner for row, column, prepared and filtered Top-K scans', async () => {
+    const scan = vi.fn(parquetScan)
+    const source = await icebergDataSource({ tableUrl, resolver, metadataFileName: 'v2.metadata.json', parquetScan: scan })
+    const column = 'Popularity Rank'
+    const rows = await Array.fromAsync(source.scan({ columns: [column], limit: 1 }).rows())
+    expect(rows[0].resolved).toEqual({ [column]: 1n })
+    expect(scan).toHaveBeenCalled()
+    scan.mockClear()
+
+    const resultColumn = source.scanColumn({ column, limit: 1 })
+    if (!('chunks' in resultColumn)) throw new Error('expected column chunks')
+    const chunks = await Array.fromAsync(resultColumn.chunks())
+    expect(chunks[0][0]).toBe(1n)
+    expect(scan).toHaveBeenCalled()
+    scan.mockClear()
+
+    for (const query of [
+      'SELECT "Popularity Rank" FROM t LIMIT 1',
+      'SELECT "Popularity Rank" FROM t WHERE "Popularity Rank" > 0 ORDER BY "Popularity Rank" LIMIT 1',
+    ]) {
+      const result = await collect(executeSql({ tables: { t: source }, query }))
+      expect(result).toEqual([{ [column]: 1n }])
+      expect(scan).toHaveBeenCalled()
+      scan.mockClear()
     }
   })
 
